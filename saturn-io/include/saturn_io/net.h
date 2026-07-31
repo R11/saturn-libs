@@ -117,7 +117,18 @@ typedef enum {
     SATURN_IO_ERR_INVALID_CONFIG,  /* Bad configuration */
     SATURN_IO_ERR_ALREADY_INIT,    /* saturn_io_init() called twice */
     SATURN_IO_ERR_WOULDBLOCK,      /* TX buffer full (non-blocking send) */
-    SATURN_IO_ERR_INTERNAL         /* Library invariant violated */
+    SATURN_IO_ERR_INTERNAL,        /* Library invariant violated */
+
+    /* SMPC never acknowledged the NetLink power command within its
+     * bounded wait. The modem is absent, or the machine does not
+     * implement the NEON/NEOFF SMPC commands (several emulators,
+     * including Beetle Saturn / mednafen, do not). Distinct from
+     * ERR_NO_MODEM, which means "SMPC worked but no UART answered".
+     *
+     * Appended at the end of the enum on purpose: existing enumerator
+     * values are unchanged, so consumers do not need to rebuild against
+     * shifted numbers. */
+    SATURN_IO_ERR_SMPC_TIMEOUT
 } saturn_io_status_t;
 
 /*============================================================================
@@ -336,6 +347,11 @@ saturn_io_status_t saturn_io_init(const saturn_io_config_t* config);
  * Status messages are reported via on_status callback. This function
  * blocks until the connection is established or fails.
  *
+ * If the SMPC does not acknowledge the modem power-on command within
+ * its bounded wait, the sequence stops at step 1 and returns
+ * SATURN_IO_ERR_SMPC_TIMEOUT without attempting UART detection.
+ * (Previously this case spun forever inside the SMPC handshake.)
+ *
  * @return SATURN_IO_OK if connected, or an error code
  */
 saturn_io_status_t saturn_io_connect(void);
@@ -369,7 +385,10 @@ typedef enum {
     SATURN_IO_TICK_ERR_NO_ANSWER,
     SATURN_IO_TICK_ERR_TIMEOUT,
     SATURN_IO_TICK_ERR_INVALID_CONFIG,
-    SATURN_IO_TICK_ERR_INTERNAL
+    SATURN_IO_TICK_ERR_INTERNAL,
+    /* Appended (see SATURN_IO_ERR_SMPC_TIMEOUT): SMPC did not
+     * acknowledge the modem power-on. */
+    SATURN_IO_TICK_ERR_SMPC_TIMEOUT
 } saturn_io_connect_tick_result_t;
 
 /**
@@ -450,6 +469,40 @@ saturn_io_state_t saturn_io_get_state(void);
  * Check if currently connected.
  */
 bool saturn_io_is_connected(void);
+
+/**
+ * Cheap pre-flight: is NetLink hardware actually present?
+ *
+ * Intended for menus and title screens that want to show or hide an
+ * "Online" option without arming a full connect. It is far cheaper than
+ * saturn_io_connect() (which additionally baud-probes for up to ~12 s
+ * and then dials for up to dial_timeout_secs), and it never dials.
+ *
+ * Sequence:
+ *   1. Bounded SMPC liveness check. If SF never clears, return false
+ *      immediately -- no UART register access is attempted. This is the
+ *      fast negative on emulators that do not model the NetLink SMPC
+ *      commands.
+ *   2. If a UART was already located (by a previous call, or by a
+ *      previous connect), re-verify that one and return.
+ *   3. Otherwise power the modem on via SMPC and scan the known
+ *      NetLink base addresses with the 16550 scratch-register test.
+ *
+ * Cost: on a machine with no SMPC response, one bounded SMPC wait. On
+ * real hardware, an SMPC power cycle plus its settle delay (order of
+ * half a second) and one address scan.
+ *
+ * Side effects: may power the modem on, and caches the detected UART so
+ * a subsequent saturn_io_connect() skips detection. The cache is
+ * cleared by saturn_io_init() and saturn_io_shutdown(). Does not
+ * require saturn_io_init() to have been called.
+ *
+ * Not meaningful when a transport override is configured (there is no
+ * modem in that path) -- returns false.
+ *
+ * @return true if a 16550 answered at a known NetLink address.
+ */
+bool saturn_io_is_modem_present(void);
 
 /**
  * Get connection statistics.

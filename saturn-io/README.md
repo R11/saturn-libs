@@ -7,7 +7,9 @@ It bundles the bottom layers every NetLink project has to re-write:
 
 - **UART 16550 driver** for the NetLink's A-bus modem, including the
   SMPC `NEON`/`NEOFF` power commands and the undocumented
-  `0x2582503D` post-access quirk required on real hardware.
+  `0x2582503D` post-access quirk required on real hardware.  Every SMPC
+  handshake is bounded, so a machine without a working NetLink SMPC
+  fails fast instead of hanging (see *Modem presence and SMPC*).
 - **AT modem layer** (`ATZ`/`ATE0`/`ATX3`/`ATV1`, dial, hangup,
   auto-baud probing at 9600/19200/4800/2400, response parsing).
 - **Byte-stream transport abstraction** (`saturn_io_transport_t`
@@ -69,8 +71,8 @@ cfg.dial_number = "#555#";            /* whatever your bridge answers --
                                          now rejected by init() */
 cfg.on_frame    = on_frame;
 
-saturn_io_init(&cfg);             /* powers on modem, sets state */
-saturn_io_connect();              /* blocks: detect / probe / dial */
+saturn_io_init(&cfg);             /* validates config only -- no hardware */
+saturn_io_connect();              /* blocks: power on / detect / probe / dial */
 
 /* Send a frame -- library prepends the [LEN_HI][LEN_LO] header. */
 static const uint8_t msg[] = { 'h', 'i' };
@@ -103,6 +105,48 @@ stats, DCD monitoring, IRQ-driven RX, manual reconnect, TX buffering,
 heartbeat pings, advanced AT command access) and
 `include/saturn_io/matchmaking.h` for the pre-game matchmaking
 helper.
+
+## Modem presence and SMPC
+
+Powering the NetLink on means asking the SMPC to run command `0x0A`
+(`NEON`) and waiting for it to clear its status flag.  Some machines
+never clear it -- most notably Beetle Saturn / mednafen, which does not
+model the NetLink SMPC commands at all.
+
+Every SMPC wait in `uart.h` is bounded by `SATURN_SMPC_WAIT_ITERS`
+(default `2000000`, a busy-wait *iteration count*, not wall clock --
+roughly half a second on a Saturn SH-2, and orders of magnitude more
+than any real SMPC command needs).  On timeout:
+
+- `saturn_smpc_command()`, `saturn_netlink_smpc_enable()` and
+  `saturn_netlink_smpc_disable()` return `false` instead of spinning
+  forever.  They are `static inline` and took no parameters before, so
+  existing callers that ignore the new return value still compile.
+- `saturn_io_connect()` returns the new `SATURN_IO_ERR_SMPC_TIMEOUT`
+  and stops before UART detection, rather than probing an unpowered
+  A-bus and reporting a misleading `ERR_NO_MODEM` seconds later.
+- `saturn_io_connect_tick()` returns the matching new
+  `SATURN_IO_TICK_ERR_SMPC_TIMEOUT` on its first tick.
+- `saturn_io_shutdown()` still returns (its power-off is best-effort).
+
+Both new enumerators are appended at the end of their enums, so the
+numeric values of the existing ones are unchanged.
+
+To decide whether to even offer an online mode, use the pre-flight:
+
+```c
+if (saturn_io_is_modem_present()) {
+    /* show the "Online" menu entry */
+}
+```
+
+`saturn_io_is_modem_present()` does a bounded SMPC liveness check first
+and returns `false` immediately if SF never clears, without touching a
+single UART register.  If SMPC is alive it powers the modem on and scans
+the known NetLink base addresses.  It never probes baud rates and never
+dials, and it caches a detected UART so a following `saturn_io_connect()`
+skips detection.  It does not require `saturn_io_init()`, but
+`saturn_io_init()` and `saturn_io_shutdown()` clear the cache.
 
 ## End-to-end testing without hardware
 
@@ -181,3 +225,11 @@ L1 Saturn-specific.  Uses SH-2 register access, SMPC commands, and
 SGL.  There are no cross-platform shims or mock builds of the C code
 -- the mock story lives entirely on the PC side in
 `tools/bridge.py --mock`.
+
+The one concession to host builds is in `uart.h`: when `__SATURN__` is
+not defined, the two SMPC register *addresses* resolve to plain storage
+so `tests/host/` can link at all.  The handshake logic is identical on
+both paths, and nothing on the host side emulates a working SMPC -- the
+flag is never cleared, so a host build always exercises the timeout
+path.  That is deliberate: `tests/host/test_smpc_timeout.c` is the
+regression guard against the unbounded spin coming back.

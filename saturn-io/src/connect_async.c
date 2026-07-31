@@ -100,6 +100,7 @@ status_to_tick(saturn_io_status_t s) {
     case SATURN_IO_ERR_NO_ANSWER:      return SATURN_IO_TICK_ERR_NO_ANSWER;
     case SATURN_IO_ERR_TIMEOUT:        return SATURN_IO_TICK_ERR_TIMEOUT;
     case SATURN_IO_ERR_INVALID_CONFIG: return SATURN_IO_TICK_ERR_INVALID_CONFIG;
+    case SATURN_IO_ERR_SMPC_TIMEOUT:   return SATURN_IO_TICK_ERR_SMPC_TIMEOUT;
     default:                               return SATURN_IO_TICK_ERR_INTERNAL;
     }
 }
@@ -174,7 +175,17 @@ saturn_io_connect_tick_result_t saturn_io_connect_tick(void)
 
     case ASYNC_POWER_ON:
         saturn_io_report("Async: powering on...");
-        saturn_netlink_smpc_enable();
+        if (!saturn_netlink_smpc_enable()) {
+            /* SMPC never acknowledged NEON/NEOFF. Stop here rather than
+             * probing an unpowered A-bus window and reporting a
+             * misleading "no modem" a dozen seconds later. */
+            saturn_io_report("Async: SMPC did not respond");
+            saturn_io_set_state(SATURN_IO_STATE_ERROR,
+                                     SATURN_IO_ERR_SMPC_TIMEOUT);
+            s_async_state = ASYNC_FAILED;
+            s_fail_result = SATURN_IO_TICK_ERR_SMPC_TIMEOUT;
+            return s_fail_result;
+        }
         s_settle_ticks = 4; /* short settle window */
         s_async_state = ASYNC_POWER_SETTLE;
         return SATURN_IO_TICK_IN_PROGRESS;
@@ -185,21 +196,12 @@ saturn_io_connect_tick_result_t saturn_io_connect_tick(void)
         return SATURN_IO_TICK_IN_PROGRESS;
 
     case ASYNC_DETECT: {
-        /* Scan all known modem addresses. One pass per tick is enough;
-         * if none detect, fail out. */
-        static const struct {
-            uint32_t base;
-            uint32_t stride;
-        } addrs[] = {
-            { 0x25895001, 4 }, { 0x04895001, 4 }, { 0x25895001, 2 },
-            { 0x25895000, 4 }, { 0x25895000, 2 }, { 0x25894001, 4 },
-            { 0x25894001, 2 },
-        };
-        int n = (int)(sizeof(addrs) / sizeof(addrs[0]));
-        for (int i = 0; i < n; i++) {
+        /* Scan all known modem addresses (shared table owned by net.c).
+         * One pass per tick is enough; if none detect, fail out. */
+        for (int i = 0; i < saturn_io_modem_addr_count; i++) {
             saturn_uart16550_t probe;
-            probe.base   = addrs[i].base;
-            probe.stride = addrs[i].stride;
+            probe.base   = saturn_io_modem_addrs[i].base;
+            probe.stride = saturn_io_modem_addrs[i].stride;
             if (saturn_uart_detect(&probe)) {
                 s_net.uart = probe;
                 s_net.uart_found = true;

@@ -16,6 +16,7 @@
  */
 
 #include <saturn_io/net.h>
+#include <saturn_io/framing.h>   /* SATURN_IO_MAX_PAYLOAD */
 
 #include <sl_def.h>   /* SGL prototypes: slSynch, slPrint, slInitSystem, etc. */
 #include <string.h>
@@ -79,9 +80,21 @@ void ss_main(void)
         while (1) slSynch();
     }
 
-    if (saturn_io_connect() != SATURN_IO_OK) {
-        put("connect failed");
+    /* Optional pre-flight. Cheap compared to connect(), and on a machine
+     * with no NetLink SMPC it returns in well under a second instead of
+     * burning the full detect/probe/dial budget. */
+    if (!saturn_io_is_modem_present()) {
+        put("no netlink modem");
         while (1) slSynch();
+    }
+
+    {
+        saturn_io_status_t st = saturn_io_connect();
+        if (st != SATURN_IO_OK) {
+            put("connect failed:");
+            put(saturn_io_status_name(st));
+            while (1) slSynch();
+        }
     }
 
     /* Fire off the hello once. */

@@ -26,12 +26,13 @@
  * The Saturn NetLink modem (MK-80118) uses a 16550 UART on the A-bus.
  * Different hardware revisions and emulators may use different base
  * addresses and register strides. We probe all known variants.
+ *
+ * Non-static and declared in saturn_io_internal.h so connect_async.c and
+ * saturn_io_is_modem_present() share this one table instead of keeping
+ * their own copies in sync.
  *============================================================================*/
 
-static const struct {
-    uint32_t base;
-    uint32_t stride;
-} s_modem_addrs[] = {
+const saturn_io_modem_addr_t saturn_io_modem_addrs[] = {
     { 0x25895001, 4 },  /* NetLink MK-80118 (confirmed on real hardware) */
     { 0x04895001, 4 },  /* Emulator mapping */
     { 0x25895001, 2 },  /* HSS-0127 candidate: byte-spaced registers */
@@ -40,8 +41,9 @@ static const struct {
     { 0x25894001, 4 },  /* Alternate A-bus offset */
     { 0x25894001, 2 },  /* Alternate + byte-spaced */
 };
-#define MODEM_ADDR_COUNT \
-    (int)(sizeof(s_modem_addrs) / sizeof(s_modem_addrs[0]))
+
+const int saturn_io_modem_addr_count =
+    (int)(sizeof(saturn_io_modem_addrs) / sizeof(saturn_io_modem_addrs[0]));
 
 /*============================================================================
  * Interrupt-Driven RX -- Ring Buffer (RX path)
@@ -295,24 +297,39 @@ void saturn_io_report(const char* msg)
  * Modem / connect internals
  *============================================================================*/
 
-static bool detect_modem(void)
+/*
+ * Locate the modem UART.
+ *
+ * Returns SATURN_IO_OK on success, SATURN_IO_ERR_SMPC_TIMEOUT if the
+ * SMPC never acknowledged the power-on (modem absent, or the machine
+ * does not implement NEON/NEOFF), or SATURN_IO_ERR_NO_MODEM if power-on
+ * succeeded but no 16550 answered at any known address.
+ *
+ * The SMPC case bails before any UART probing: on an unpowered A-bus
+ * those probes only produce a confusing "no modem found" several
+ * seconds later.
+ */
+static saturn_io_status_t detect_modem(void)
 {
     int pass, i;
 
     for (pass = 0; pass < 2; pass++) {
         if (pass == 0) {
             saturn_io_report("Powering on modem...");
-            saturn_netlink_smpc_enable();
+            if (!saturn_netlink_smpc_enable()) {
+                saturn_io_report("SMPC did not respond (modem absent?)");
+                return SATURN_IO_ERR_SMPC_TIMEOUT;
+            }
             saturn_io_report("Modem powered on");
         } else {
             saturn_io_report("Extended settle...");
             for (volatile uint32_t d = 0; d < 4000000; d++);
         }
 
-        for (i = 0; i < MODEM_ADDR_COUNT; i++) {
+        for (i = 0; i < saturn_io_modem_addr_count; i++) {
             saturn_uart16550_t probe;
-            probe.base   = s_modem_addrs[i].base;
-            probe.stride = s_modem_addrs[i].stride;
+            probe.base   = saturn_io_modem_addrs[i].base;
+            probe.stride = saturn_io_modem_addrs[i].stride;
 
             saturn_uart_detect_result_t r = saturn_uart_detect_verbose(&probe);
 
@@ -320,7 +337,7 @@ static bool detect_modem(void)
                 s_net.uart = probe;
                 s_net.uart_found = true;
                 saturn_io_report("Modem found");
-                return true;
+                return SATURN_IO_OK;
             }
 
             if (r.lsr != 0xFF && r.lsr != 0x00 &&
@@ -330,12 +347,12 @@ static bool detect_modem(void)
                         == SATURN_IO_MODEM_OK) {
                     s_net.uart_found = true;
                     saturn_io_report("Modem found (AT)");
-                    return true;
+                    return SATURN_IO_OK;
                 }
             }
         }
     }
-    return false;
+    return SATURN_IO_ERR_NO_MODEM;
 }
 
 static saturn_io_status_t probe_and_init_modem(void)
@@ -652,10 +669,10 @@ saturn_io_status_t saturn_io_connect(void)
     saturn_io_set_state(SATURN_IO_STATE_DETECTING, SATURN_IO_OK);
 
     if (!s_net.uart_found) {
-        if (!detect_modem()) {
-            saturn_io_set_state(SATURN_IO_STATE_ERROR,
-                                     SATURN_IO_ERR_NO_MODEM);
-            return SATURN_IO_ERR_NO_MODEM;
+        status = detect_modem();
+        if (status != SATURN_IO_OK) {
+            saturn_io_set_state(SATURN_IO_STATE_ERROR, status);
+            return status;
         }
     }
 
@@ -899,9 +916,12 @@ void saturn_io_shutdown(void)
 
     saturn_io_disconnect();
 
-    /* Power off the modem only when using the default UART transport. */
+    /* Power off the modem only when using the default UART transport.
+     * Best-effort: if SMPC is unresponsive the call returns false after
+     * its bounded wait instead of hanging shutdown, and there is nothing
+     * useful to do about it here. */
     if (!s_net.transport) {
-        saturn_netlink_smpc_disable();
+        (void)saturn_netlink_smpc_disable();
     }
 
     s_net.initialized = false;
@@ -915,6 +935,39 @@ void saturn_io_shutdown(void)
 
 saturn_io_state_t saturn_io_get_state(void)   { return s_net.state; }
 bool saturn_io_is_connected(void)                 { return s_net.state == SATURN_IO_STATE_CONNECTED; }
+
+bool saturn_io_is_modem_present(void)
+{
+    /* A transport override means there is no modem in the path at all. */
+    if (s_net.transport) return false;
+
+    /* Fast negative: if SMPC never reports idle, the NetLink power
+     * commands cannot be issued and the A-bus modem window is not worth
+     * touching. Costs one bounded SF wait and no UART access. */
+    if (!saturn_smpc_responding()) return false;
+
+    /* Already located (earlier presence check or connect): re-verify
+     * that address only, and skip the power cycle. */
+    if (s_net.uart_found) {
+        return saturn_uart_detect(&s_net.uart);
+    }
+
+    if (!saturn_netlink_smpc_enable()) return false;
+
+    for (int i = 0; i < saturn_io_modem_addr_count; i++) {
+        saturn_uart16550_t probe;
+        probe.base   = saturn_io_modem_addrs[i].base;
+        probe.stride = saturn_io_modem_addrs[i].stride;
+        if (saturn_uart_detect(&probe)) {
+            /* Cache so a following connect() skips detection. */
+            s_net.uart       = probe;
+            s_net.uart_found = true;
+            return true;
+        }
+    }
+    return false;
+}
+
 saturn_io_stats_t saturn_io_get_stats(void)   { return s_net.stats; }
 
 void saturn_io_reset_stats(void)
@@ -964,6 +1017,7 @@ const char* saturn_io_status_name(saturn_io_status_t status)
     case SATURN_IO_ERR_ALREADY_INIT:    return "Already initialized";
     case SATURN_IO_ERR_WOULDBLOCK:      return "Would block (TX full)";
     case SATURN_IO_ERR_INTERNAL:        return "Internal error";
+    case SATURN_IO_ERR_SMPC_TIMEOUT:    return "SMPC did not respond";
     default:                                return "Unknown error";
     }
 }

@@ -82,6 +82,22 @@ class TestHeartbeat:
         assert "All checks passed." in result.stdout
 
 
+class TestSmpcTimeout:
+    """The SMPC bounded-wait regression guard.
+
+    A host build has no SMPC, so every code path here hits the stuck-SF
+    case that used to spin forever. The 30 s subprocess timeout in _run()
+    is itself part of the assertion: an unbounded wait hangs the binary.
+    """
+
+    def test_smpc_timeout_degrades_gracefully(self):
+        _build_host(["test_smpc_timeout"])
+        result = _run("test_smpc_timeout")
+        assert result.returncode == 0, \
+            "test_smpc_timeout failed:\n%s\n%s" % (result.stdout, result.stderr)
+        assert "All checks passed." in result.stdout
+
+
 # ---------------------------------------------------------------------------
 # Matchmaking: mock server + round-trip via saturn_io_matchmake()
 # ---------------------------------------------------------------------------

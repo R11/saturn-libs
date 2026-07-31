@@ -21,7 +21,7 @@ LIB_SRC  := $(LIB_ROOT)/src
 CPPFLAGS += -I$(LIB_INC) -I$(LIB_SRC)
 
 TESTS := test_init_placeholder test_transport_and_txbuf test_connect_async \
-         test_matchmaking test_heartbeat
+         test_matchmaking test_heartbeat test_smpc_timeout
 
 .PHONY: all clean run
 
@@ -40,6 +40,9 @@ test_matchmaking: test_matchmaking.c $(LIB_SRC)/net.c $(LIB_SRC)/matchmaking.c
 	$(CC) $(CFLAGS) $(CPPFLAGS) $^ -o $@
 
 test_heartbeat: test_heartbeat.c $(LIB_SRC)/net.c
+	$(CC) $(CFLAGS) $(CPPFLAGS) $^ -o $@
+
+test_smpc_timeout: test_smpc_timeout.c $(LIB_SRC)/net.c $(LIB_SRC)/connect_async.c
 	$(CC) $(CFLAGS) $(CPPFLAGS) $^ -o $@
 
 clean:

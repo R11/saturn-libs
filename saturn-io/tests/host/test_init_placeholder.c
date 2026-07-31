@@ -73,9 +73,9 @@ int main(void) {
                        saturn_io_init(&cfg),
                        SATURN_IO_ERR_ALREADY_INIT);
 
-    /* saturn_io_shutdown() powers off the modem via SMPC, which
-     * dereferences SH-2 physical addresses. That's not safe on a host,
-     * so this test intentionally stops here before calling shutdown. */
+    /* Shutdown is exercised in test_smpc_timeout.c, which covers the
+     * bounded SMPC power-off path. This test stays focused on config
+     * validation. */
 
     if (failures == 0) {
         printf("\nAll checks passed.\n");

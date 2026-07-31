@@ -11,7 +11,11 @@
  *
  * 1. SMPC command 0x0A (NEON) must be sent to power on the modem before
  *    any register access. Without this, the hardware is unpowered.
- *    Call saturn_netlink_smpc_enable() before using any UART functions.
+ *    Call saturn_netlink_smpc_enable() before using any UART functions,
+ *    and check its return value: it is false when the SMPC never
+ *    acknowledged the command (modem absent, or an emulator that does
+ *    not implement NEON/NEOFF). On false the UART window is unpowered
+ *    and every function below will read garbage or open bus.
  *
  * 2. After each register read or write, 0xFF must be written to address
  *    0x2582503D. The purpose is undocumented but required on real hardware.
@@ -58,44 +62,138 @@ typedef struct saturn_uart16550 {
  *         https://segaxtreme.net/threads/yabause-netlink-code.24153/
  * ========================================================================= */
 
+#if defined(__SATURN__)
+
 #define SATURN_SMPC_COMREG  (*(volatile uint8_t*)0x2010001F)
 #define SATURN_SMPC_SF      (*(volatile uint8_t*)0x20100063)
+
+#else /* !__SATURN__ */
+
+/*
+ * Host builds (tests/host) have no SMPC. Dereferencing the SH-2 physical
+ * addresses would fault, so on a host the two SMPC registers resolve to
+ * plain storage instead. This substitutes the register ADDRESS only --
+ * the handshake code below is byte-for-byte what the Saturn executes.
+ * Nothing here emulates a working SMPC: the backing byte is never
+ * cleared by anything, so a host build always walks the SF-stuck
+ * timeout path, which is precisely the failure mode under test.
+ */
+static volatile uint8_t saturn_smpc_host_comreg = 0x00;
+static volatile uint8_t saturn_smpc_host_sf     = 0x00;
+
+#define SATURN_SMPC_COMREG  saturn_smpc_host_comreg
+#define SATURN_SMPC_SF      saturn_smpc_host_sf
+
+#endif /* __SATURN__ */
 
 #define SATURN_SMPC_CMD_NEON   0x0A  /* NetLink Enable ON  */
 #define SATURN_SMPC_CMD_NEOFF  0x0B  /* NetLink Enable OFF */
 
 /**
- * Send an SMPC command and wait for completion.
+ * Busy-wait iteration cap for one SMPC SF handshake edge.
+ *
+ * This is an ITERATION COUNT, not wall-clock time. It is therefore
+ * approximate and drifts with cache state, which SH-2 is executing,
+ * SCU bus contention and compiler version. Do not treat it as a
+ * calibrated timer.
+ *
+ * Sizing rationale: the library's reference busy-wait cadence
+ * (seconds_to_loop_iters() in net.c) is ~3,000,000 iterations/second on
+ * a Saturn SH-2. The wait loop below is one volatile byte read plus a
+ * test, so it runs at roughly that order of magnitude. 2,000,000
+ * iterations is therefore very roughly 0.5-0.7 s of spin per edge.
+ *
+ * That is comfortably longer than any legitimate SMPC command -- even
+ * the slow ones (SYSRES / CDON / SNDON family, INTBACK) complete in
+ * single-digit to low-tens of milliseconds, so real hardware clears SF
+ * two orders of magnitude inside this budget. It is also short enough
+ * that a machine which never clears SF (observed on Beetle Saturn /
+ * mednafen, which does not model the NetLink SMPC commands) degrades in
+ * under a second per command instead of hanging the console forever.
+ *
+ * Define it before including this header to override per target.
  */
-static inline void saturn_smpc_command(uint8_t cmd) {
-    while (SATURN_SMPC_SF & 0x01);  /* Wait for SMPC ready */
+#ifndef SATURN_SMPC_WAIT_ITERS
+#define SATURN_SMPC_WAIT_ITERS  2000000UL
+#endif
+
+/**
+ * Wait (bounded) for the SMPC status flag to clear.
+ *
+ * @return true if SF cleared, false if the iteration cap was reached.
+ */
+static inline bool saturn_smpc_wait_ready(void) {
+    for (uint32_t i = 0; i < SATURN_SMPC_WAIT_ITERS; i++) {
+        if ((SATURN_SMPC_SF & 0x01) == 0) return true;
+    }
+    return false;
+}
+
+/**
+ * Cheap SMPC liveness probe.
+ *
+ * Reads SF with a bounded wait and reports whether the SMPC ever
+ * declares itself idle. Issues no command and mutates no register, so
+ * it is safe to call before deciding to arm the modem at all.
+ *
+ * @return true if SF is (or becomes) clear, false if it is stuck set.
+ */
+static inline bool saturn_smpc_responding(void) {
+    return saturn_smpc_wait_ready();
+}
+
+/**
+ * Send an SMPC command and wait (bounded) for completion.
+ *
+ * Both the pre-command ready wait and the post-command completion wait
+ * are capped at SATURN_SMPC_WAIT_ITERS iterations. Earlier versions of
+ * this function spun forever on both, hard-locking the caller with no
+ * diagnostic on any machine that never clears SF.
+ *
+ * @return true if the SMPC acknowledged and completed the command,
+ *         false on timeout (treat as "SMPC/modem not present").
+ */
+static inline bool saturn_smpc_command(uint8_t cmd) {
+    if (!saturn_smpc_wait_ready()) return false;   /* never went idle */
     SATURN_SMPC_SF = 0x01;
     SATURN_SMPC_COMREG = cmd;
-    while (SATURN_SMPC_SF & 0x01);  /* Wait for completion */
+    return saturn_smpc_wait_ready();               /* completion */
 }
 
 /**
  * Power on the NetLink modem via SMPC.
  * Must be called before any UART register access.
  * Includes a settling delay for the L39 controller to boot from EEPROM.
+ *
+ * Returns early (skipping the settle delays) if either SMPC command
+ * times out, so a modem-less machine costs one command budget rather
+ * than several seconds of pointless settling.
+ *
+ * @return true if the modem was powered on; false if SMPC did not
+ *         respond. On false, do NOT proceed to UART register access --
+ *         the modem is unpowered or absent.
  */
-static inline void saturn_netlink_smpc_enable(void) {
+static inline bool saturn_netlink_smpc_enable(void) {
     /* Disable first for a clean power cycle */
-    saturn_smpc_command(SATURN_SMPC_CMD_NEOFF);
+    if (!saturn_smpc_command(SATURN_SMPC_CMD_NEOFF)) return false;
     for (volatile uint32_t i = 0; i < 100000; i++);
 
     /* Enable modem */
-    saturn_smpc_command(SATURN_SMPC_CMD_NEON);
+    if (!saturn_smpc_command(SATURN_SMPC_CMD_NEON)) return false;
 
     /* L39 boots from 128Kx8 EEPROM (MX27C1000) — give it time */
     for (volatile uint32_t i = 0; i < 2000000; i++);
+
+    return true;
 }
 
 /**
  * Power off the NetLink modem via SMPC.
+ *
+ * @return true if SMPC acknowledged the command, false on timeout.
  */
-static inline void saturn_netlink_smpc_disable(void) {
-    saturn_smpc_command(SATURN_SMPC_CMD_NEOFF);
+static inline bool saturn_netlink_smpc_disable(void) {
+    return saturn_smpc_command(SATURN_SMPC_CMD_NEOFF);
 }
 
 /* =========================================================================

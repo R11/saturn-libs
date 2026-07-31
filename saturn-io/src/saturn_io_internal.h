@@ -80,6 +80,22 @@ struct saturn_io_net_s {
 
 extern struct saturn_io_net_s s_net;
 
+/*============================================================================
+ * Known NetLink UART base addresses.
+ *
+ * Single definition (src/net.c) shared by the blocking detect path, the
+ * async state machine and saturn_io_is_modem_present(). Do not copy this
+ * table into another translation unit.
+ *============================================================================*/
+
+typedef struct {
+    uint32_t base;
+    uint32_t stride;
+} saturn_io_modem_addr_t;
+
+extern const saturn_io_modem_addr_t saturn_io_modem_addrs[];
+extern const int saturn_io_modem_addr_count;
+
 /* Helpers shared between translation units. */
 void saturn_io_set_state(saturn_io_state_t new_state,
                               saturn_io_status_t status);
