@@ -228,14 +228,24 @@ static inline bool saturn_netlink_smpc_disable(void) {
 #define SATURN_UART_REG_RAW(u, n) \
     (*(volatile uint8_t*)((u)->base + (uint32_t)(n) * (u)->stride))
 
+/* Host tests only: route register access to a fake UART. */
+#ifdef SATURN_UART_TEST_HOOKS
+uint8_t saturn_uart_test_read(const saturn_uart16550_t* uart, int reg);
+void saturn_uart_test_write(const saturn_uart16550_t* uart, int reg, uint8_t val);
+#endif
+
 /**
  * Read a UART register with post-access quirk.
  */
 static inline uint8_t saturn_uart_reg_read(const saturn_uart16550_t* uart,
                                             int reg) {
+#ifdef SATURN_UART_TEST_HOOKS
+    return saturn_uart_test_read(uart, reg);
+#else
     uint8_t val = SATURN_UART_REG_RAW(uart, reg);
     SATURN_NETLINK_POST_ACCESS();
     return val;
+#endif
 }
 
 /**
@@ -243,8 +253,12 @@ static inline uint8_t saturn_uart_reg_read(const saturn_uart16550_t* uart,
  */
 static inline void saturn_uart_reg_write(const saturn_uart16550_t* uart,
                                           int reg, uint8_t val) {
+#ifdef SATURN_UART_TEST_HOOKS
+    saturn_uart_test_write(uart, reg, val);
+#else
     SATURN_UART_REG_RAW(uart, reg) = val;
     SATURN_NETLINK_POST_ACCESS();
+#endif
 }
 
 /* Backward-compatible macro — prefer saturn_uart_reg_read/write */
