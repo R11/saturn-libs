@@ -328,8 +328,13 @@ static inline void saturn_uart_reg_write(const saturn_uart16550_t* uart,
     (SATURN_UART_FCR_ENABLE | SATURN_UART_FCR_RXRESET | SATURN_UART_FCR_TXRESET)
 
 /* =========================================================================
- * IIR - Interrupt Identification Register bits
+ * IER / IIR - Interrupt Enable and Identification Register bits
  * ========================================================================= */
+
+#define SATURN_UART_IER_RDA    0x01  /* Received data available */
+#define SATURN_UART_IER_THRE   0x02  /* THR empty */
+#define SATURN_UART_IER_RLS    0x04  /* Receiver line status */
+#define SATURN_UART_IER_MS     0x08  /* Modem status */
 
 #define SATURN_UART_IIR_NOINT  0x01  /* No interrupt pending */
 
@@ -591,10 +596,11 @@ static inline int saturn_uart_read_raw(const saturn_uart16550_t* uart,
 }
 
 /**
- * Flush any pending received data.
+ * Flush any pending received data. Bounded: open bus reads LSR as 0xFF
+ * (DR stuck set), which would otherwise spin forever with no modem.
  */
 static inline void saturn_uart_flush_rx(const saturn_uart16550_t* uart) {
-    while (saturn_uart_rx_ready(uart)) {
+    for (int n = 0; n < 1024 && saturn_uart_rx_ready(uart); n++) {
         (void)saturn_uart_reg_read(uart, SATURN_UART_RBR);
     }
 }

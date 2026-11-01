@@ -203,7 +203,6 @@ static uint32_t seconds_to_loop_iters(uint32_t secs) {
 #define SCU_REG_IST    (*(volatile uint32_t*)0x25FE00A4)
 #define SCU_EXTINT12_BIT  (1u << 28)
 #define SATURN_IO_IRQ_VECTOR  0x5C
-#define SATURN_UART_IER_RDA  0x01
 
 static inline uint32_t sh2_get_vbr(void) {
     uint32_t vbr;
