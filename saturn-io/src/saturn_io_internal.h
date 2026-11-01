@@ -15,6 +15,7 @@
 #include "saturn_io/framing.h"
 #include "saturn_io/transport.h"
 #include "saturn_io/modem.h"
+#include "saturn_io/at.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -73,8 +74,16 @@ struct saturn_io_net_s {
     int                         last_modem_response_len;
     uint16_t                    probe_baud_divisor;
 
+    /* XBAND profile */
+    saturn_io_at_t              at;
+    uint32_t                    clk_fields;
+    bool                        clk_last_vb;
+    volatile uint8_t            irq_msr;
+    bool                        irq_bios;
+
 #if defined(__SATURN__)
     uint32_t                    saved_vector;
+    void*                       saved_uint;
 #endif
 };
 
@@ -100,5 +109,17 @@ extern const int saturn_io_modem_addr_count;
 void saturn_io_set_state(saturn_io_state_t new_state,
                               saturn_io_status_t status);
 void saturn_io_report(const char* msg);
+
+static inline bool saturn_io_xband(void) {
+    return s_net.config.profile == SATURN_IO_PROFILE_XBAND;
+}
+
+/* XBAND-profile session plumbing shared by the blocking and async paths. */
+uint32_t saturn_io_now_ms(void);
+bool saturn_io_detect_once(void);
+void saturn_io_session_begin(uint16_t divisor);
+saturn_io_at_state_t saturn_io_session_pump(void);
+saturn_io_status_t saturn_io_session_status(void);
+void saturn_io_session_online(void);
 
 #endif /* SATURN_IO_INTERNAL_H */

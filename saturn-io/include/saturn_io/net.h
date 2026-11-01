@@ -82,6 +82,8 @@ typedef struct saturn_uart16550 saturn_uart16550_t;
 struct saturn_io_transport;
 typedef struct saturn_io_transport saturn_io_transport_t;
 
+#include "at.h"
+
 /*============================================================================
  * Connection States
  *============================================================================*/
@@ -150,6 +152,8 @@ typedef struct {
     uint32_t connected_frames;      /* Frames spent in connected state */
     uint32_t baud_rate;             /* Detected baud rate (e.g. 9600) */
     uint32_t irq_overflows;         /* Bytes lost due to ring buffer full (IRQ mode) */
+    uint32_t irq_count;             /* UART interrupts serviced (XBAND IRQ mode) */
+    uint32_t line_errors;           /* LSR error interrupts (XBAND IRQ mode) */
 } saturn_io_stats_t;
 
 /*============================================================================
@@ -200,8 +204,19 @@ typedef void (*saturn_io_status_fn)(const char* message, void* user);
 /** Connection mode. */
 typedef enum {
     SATURN_IO_MODE_DIAL = 0,   /* Dial out to a number (default) */
-    SATURN_IO_MODE_ANSWER      /* Wait for incoming call (ATA) */
+    SATURN_IO_MODE_ANSWER      /* Wait for incoming call (ATA). XBAND profile: dial_number
+                                  "#0xx#" waits via a DreamPi bridge, NULL waits for RING. */
 } saturn_io_mode_t;
+
+/**
+ * Modem behaviour profile. DEFAULT is the original ATZ/ATE0/ATX3/ATV1 sequence.
+ * XBAND follows the retail XBAND NetLink driver (power-up, 14400 bps UART init,
+ * saturn_io/at.h engine, VBlank-counted timeouts, BIOS-installed IRQ).
+ */
+typedef enum {
+    SATURN_IO_PROFILE_DEFAULT = 0,
+    SATURN_IO_PROFILE_XBAND
+} saturn_io_profile_t;
 
 /**
  * Less-common configuration knobs.
@@ -226,7 +241,9 @@ typedef struct {
      * saturn_io_poll() then reads from the ring buffer instead of polling
      * the UART directly.
      *
-     * Requires: Saturn hardware (silently ignored on non-Saturn builds). */
+     * Requires: Saturn hardware (silently ignored on non-Saturn builds).
+     * XBAND profile: installed through the BIOS (SYS_SETUINT/SYS_CHGSCUIM)
+     * from the start of the modem session; needs SH-2 interrupt mask 0. */
     bool     use_irq;
 
     /* Per-poll caps */
@@ -248,6 +265,14 @@ typedef struct {
      * SATURN_IO_TX_BUFFER_MAX) and drains on poll. Sends that
      * don't fit return SATURN_IO_ERR_WOULDBLOCK. */
     uint32_t tx_buffer_size;
+
+    /* XBAND profile only: modem init line; NULL = the retail string for
+     * the role (SATURN_IO_AT_DIAL_INIT / SATURN_IO_AT_WAIT_INIT). */
+    const char* init_string;
+
+    /* XBAND profile only: millisecond clock for AT timeouts. NULL = count
+     * VDP2 VBlanks. */
+    uint32_t (*clock_ms)(void* user);
 } saturn_io_advanced_t;
 
 /**
@@ -261,6 +286,7 @@ typedef struct {
     /* Connection */
     const char*           dial_number;       /* Phone number to dial (mode=DIAL) */
     saturn_io_mode_t  mode;              /* DIAL or ANSWER */
+    saturn_io_profile_t profile;         /* DEFAULT or XBAND */
     uint32_t              dial_timeout_secs; /* Dial/answer timeout in seconds */
 
     /* Callbacks (on_frame is required) */
@@ -293,6 +319,7 @@ typedef struct {
 #define SATURN_IO_DEFAULTS { \
     .dial_number       = 0,                       \
     .mode              = SATURN_IO_MODE_DIAL, \
+    .profile           = SATURN_IO_PROFILE_DEFAULT, \
     .dial_timeout_secs = 60,                      \
     .on_frame          = 0,                       \
     .on_state          = 0,                       \
@@ -309,6 +336,8 @@ typedef struct {
         .fixed_baud_divisor     = 0,              \
         .heartbeat_secs         = 0,              \
         .tx_buffer_size         = 0,              \
+        .init_string            = 0,              \
+        .clock_ms               = 0,              \
     }                                             \
 }
 
@@ -579,5 +608,8 @@ saturn_io_status_t saturn_io_reconnect(void);
  */
 saturn_io_status_t saturn_io_at_command(const char* cmd,
                                                 char* response, int buf_len);
+
+/** XBAND profile: the AT session engine (state, last result, error, hang-up DCD). */
+const saturn_io_at_t* saturn_io_get_at(void);
 
 #endif /* SATURN_IO_NET_H */

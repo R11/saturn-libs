@@ -10,8 +10,14 @@ It bundles the bottom layers every NetLink project has to re-write:
   `0x2582503D` post-access quirk required on real hardware.  Every SMPC
   handshake is bounded, so a machine without a working NetLink SMPC
   fails fast instead of hanging (see *Modem presence and SMPC*).
-- **AT modem layer** (`ATZ`/`ATE0`/`ATX3`/`ATV1`, dial, hangup,
-  auto-baud probing at 9600/19200/4800/2400, response parsing).
+- **AT modem layer** (default profile: `ATZ`/`ATE0`/`ATX3`/`ATV1`,
+  dial, hangup, auto-baud probing at 9600/19200/4800/2400).
+- **XBAND profile** (opt-in, `cfg.profile = SATURN_IO_PROFILE_XBAND`):
+  the retail XBAND NetLink driver's power-up order, UART init at 14400
+  and AT policy, through the AT session engine in `saturn_io/at.h`
+  (`at`/`+++` resync, `ath0`, the retail Dial and Wait init strings,
+  RING answering with `ata`, hang-up with a DCD check). The engine is
+  a pure state machine, host-tested in `tests/host/test_at.c`.
 - **Byte-stream transport abstraction** (`saturn_io_transport_t`
   function pointers) so games that want to swap the UART for another
   backend later have a clean seam.  Supply a transport in the config
