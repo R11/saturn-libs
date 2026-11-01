@@ -1302,6 +1302,39 @@ saturn_io_status_t saturn_io_send(const uint8_t* payload, uint16_t len)
     return SATURN_IO_OK;
 }
 
+int saturn_io_read_raw(uint8_t* buf, int max)
+{
+    int n = 0;
+    if (s_net.state != SATURN_IO_STATE_CONNECTED || !buf) return 0;
+    if (s_net.transport) {
+        while (n < max && saturn_io_transport_rx_ready(s_net.transport))
+            buf[n++] = saturn_io_transport_rx_byte(s_net.transport);
+    } else {
+        while (n < max && rx_take_app(&buf[n])) n++;
+    }
+    s_net.stats.bytes_received += (uint32_t)n;
+    return n;
+}
+
+int saturn_io_write_raw(const uint8_t* buf, int len)
+{
+    if (s_net.state != SATURN_IO_STATE_CONNECTED || !buf || len <= 0) return 0;
+    for (int i = 0; i < len; i++) {
+        if (!direct_putc(buf[i])) {
+            s_net.stats.bytes_sent += (uint32_t)i;
+            return i;
+        }
+    }
+    s_net.stats.bytes_sent += (uint32_t)len;
+    return len;
+}
+
+int saturn_io_modem_dcd(void)
+{
+    if (s_net.transport || !s_net.uart_found) return -1;
+    return saturn_uart_dcd(&s_net.uart) ? 1 : 0;
+}
+
 const saturn_io_at_t* saturn_io_get_at(void)
 {
     return &s_net.at;

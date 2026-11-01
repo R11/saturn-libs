@@ -189,6 +189,21 @@ int main(int argc, char** argv)
           strncmp(f.tx, DIAL_STREAM, strlen("\rAT\rATZ\rATE0\rATX3\rATV1\rATDT5551234\r")) == 0);
     finish();
 
+    reset_fake("raw");
+    begin(SATURN_IO_MODE_DIAL);
+    check("raw: refused before connect", saturn_io_write_raw((const uint8_t*)"x", 1) == 0);
+    check("raw: connect OK", saturn_io_connect() == SATURN_IO_OK);
+    check("raw: DCD reads high", saturn_io_modem_dcd() == 1);
+    check("raw: write_raw sends unframed", saturn_io_write_raw((const uint8_t*)"xy", 2) == 2 &&
+          f.tx_n >= 2 && memcmp(f.tx + f.tx_n - 2, "xy", 2) == 0);
+    {
+        uint8_t rb[8];
+        int n = saturn_io_read_raw(rb, sizeof(rb));
+        check("raw: read_raw returns the echo, no framer", n == 2 && memcmp(rb, "xy", 2) == 0 &&
+              frames == 0);
+    }
+    finish();
+
     trace_line("--");
     if (trace) fclose(trace);
     if (failures == 0) { printf("\nAll checks passed.\n"); return 0; }

@@ -609,6 +609,17 @@ saturn_io_status_t saturn_io_reconnect(void);
 saturn_io_status_t saturn_io_at_command(const char* cmd,
                                                 char* response, int buf_len);
 
+/**
+ * Raw link access while CONNECTED, bypassing the length-prefixed framing.
+ * Do not mix with saturn_io_poll() on the same bytes: poll() feeds the
+ * framer. Return the number of bytes read / written.
+ */
+int saturn_io_read_raw(uint8_t* buf, int max);
+int saturn_io_write_raw(const uint8_t* buf, int len);
+
+/** Current MSR carrier (DCD): 1 high, 0 low, -1 no modem / transport. */
+int saturn_io_modem_dcd(void);
+
 /** XBAND profile: the AT session engine (state, last result, error, hang-up DCD). */
 const saturn_io_at_t* saturn_io_get_at(void);
 
