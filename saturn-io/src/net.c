@@ -1383,6 +1383,21 @@ void saturn_io_shutdown(void)
     saturn_io_set_state(SATURN_IO_STATE_IDLE, SATURN_IO_OK);
 }
 
+saturn_io_status_t saturn_io_handover(void)
+{
+    if (!s_net.initialized || s_net.state != SATURN_IO_STATE_CONNECTED)
+        return SATURN_IO_ERR_NOT_CONNECTED;
+
+    irq_teardown();
+    if (!s_net.transport && s_net.uart_found)
+        saturn_uart_reg_write(&s_net.uart, SATURN_UART_IER, 0x00);
+
+    s_net.initialized = false;
+    s_net.uart_found = false;
+    s_net.state = SATURN_IO_STATE_IDLE;
+    return SATURN_IO_OK;
+}
+
 /*============================================================================
  * State & Statistics
  *============================================================================*/

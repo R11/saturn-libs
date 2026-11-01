@@ -485,6 +485,16 @@ saturn_io_status_t saturn_io_disconnect(void);
  */
 void saturn_io_shutdown(void);
 
+/**
+ * Give the live call to another program (e.g. a game's own modem driver).
+ * Retires the library's interrupt path and sets IER to 0, but sends
+ * nothing to the modem: the call stays online with DTR up and the modem
+ * powered. The library is uninitialised afterwards.
+ *
+ * @return SATURN_IO_ERR_NOT_CONNECTED unless connected
+ */
+saturn_io_status_t saturn_io_handover(void);
+
 /*============================================================================
  * State & Statistics
  *============================================================================*/

@@ -204,6 +204,19 @@ int main(int argc, char** argv)
     }
     finish();
 
+    reset_fake("handover");
+    begin(SATURN_IO_MODE_DIAL);
+    check("handover: connect OK", saturn_io_connect() == SATURN_IO_OK);
+    check("handover: returns OK", saturn_io_handover() == SATURN_IO_OK);
+    check("handover: nothing sent after the dial line",
+          f.tx_n == (int)strlen("\rAT\rATZ\rATE0\rATX3\rATV1\rATDT5551234\r"));
+    check("handover: call still online, DTR up, IER 0",
+          f.online && f.dcd && (f.reg[4] & 0x01) && f.reg[1] == 0);
+    check("handover: library idle, second call refused",
+          saturn_io_get_state() == SATURN_IO_STATE_IDLE &&
+          saturn_io_handover() == SATURN_IO_ERR_NOT_CONNECTED);
+    finish();
+
     trace_line("--");
     if (trace) fclose(trace);
     if (failures == 0) { printf("\nAll checks passed.\n"); return 0; }
