@@ -17,8 +17,9 @@
  *    not implement NEON/NEOFF). On false the UART window is unpowered
  *    and every function below will read garbage or open bus.
  *
- * 2. After each register read or write, 0xFF must be written to address
- *    0x2582503D. The purpose is undocumented but required on real hardware.
+ * 2. After each register read or write, a byte (0xFF, or 0x00 with
+ *    retail_quirk) must be written to address 0x2582503D. The purpose is
+ *    undocumented but required on real hardware.
  *    This is handled automatically by saturn_uart_reg_read/write().
  *
  * Register base: 0x25895001 (stride 4, odd-byte addresses)
@@ -48,6 +49,8 @@
 typedef struct saturn_uart16550 {
     uint32_t base;    /* Register base address (e.g. 0x25895001) */
     uint32_t stride;  /* Bytes between registers (e.g. 4) */
+    uint8_t  retail_quirk;  /* 1: post-access write 0x00 (XBAND profile); 0: 0xFF.
+                               Zero-initialise, or the quirk value is garbage. */
 } saturn_uart16550_t;
 
 /* =========================================================================
@@ -66,6 +69,10 @@ typedef struct saturn_uart16550 {
 
 #define SATURN_SMPC_COMREG  (*(volatile uint8_t*)0x2010001F)
 #define SATURN_SMPC_SF      (*(volatile uint8_t*)0x20100063)
+#define SATURN_SMPC_IREG(n) (*(volatile uint8_t*)(0x20100001u + 2u * (n)))
+#define SATURN_SCU_AIACK    (*(volatile uint32_t*)0x25FE00A8)
+#define SATURN_SCU_ASR0     (*(volatile uint32_t*)0x25FE00B0)
+#define SATURN_NETLINK_SETTLE_ADDR (*(volatile uint8_t*)0x2580502D)
 
 #else /* !__SATURN__ */
 
@@ -81,8 +88,16 @@ typedef struct saturn_uart16550 {
 static volatile uint8_t saturn_smpc_host_comreg = 0x00;
 static volatile uint8_t saturn_smpc_host_sf     = 0x00;
 
+static volatile uint8_t saturn_smpc_host_ireg[7];
+static volatile uint32_t saturn_scu_host_aiack, saturn_scu_host_asr0;
+static volatile uint8_t saturn_netlink_host_settle;
+
 #define SATURN_SMPC_COMREG  saturn_smpc_host_comreg
 #define SATURN_SMPC_SF      saturn_smpc_host_sf
+#define SATURN_SMPC_IREG(n) saturn_smpc_host_ireg[(n)]
+#define SATURN_SCU_AIACK    saturn_scu_host_aiack
+#define SATURN_SCU_ASR0     saturn_scu_host_asr0
+#define SATURN_NETLINK_SETTLE_ADDR saturn_netlink_host_settle
 
 #endif /* __SATURN__ */
 
@@ -188,6 +203,42 @@ static inline bool saturn_netlink_smpc_enable(void) {
 }
 
 /**
+ * XBAND profile: SMPC command as the retail driver issues it -- wait SF
+ * (bounded here), SF=1, IREG0-2 = 00 00 F0, COMREG, no completion wait.
+ */
+static inline bool saturn_netlink_smpc_issue(uint8_t cmd) {
+    if (!saturn_smpc_wait_ready()) return false;
+    SATURN_SMPC_SF = 0x01;
+    SATURN_SMPC_IREG(0) = 0x00;
+    SATURN_SMPC_IREG(1) = 0x00;
+    SATURN_SMPC_IREG(2) = 0xF0;
+    SATURN_SMPC_COMREG = cmd;
+    return true;
+}
+
+/* Retail delay between NEOFF and NEON: 104,999 passes of a 4-cycle loop. */
+static inline void saturn_netlink_power_delay(void) {
+#if defined(__SATURN__)
+    uint32_t n = 0x19A27;
+    __asm__ volatile("1: dt %0\n\tbf.s 1b\n\tnop" : "+r"(n) : : "t");
+#endif
+}
+
+/**
+ * XBAND profile power-up, retail order: NEOFF, delay, NEON, ASR0 = 0x21.
+ * No settle: callers poll for the UART and resync. The trailing bounded
+ * SF wait only reports an absent SMPC.
+ * @return false if the SMPC did not respond.
+ */
+static inline bool saturn_netlink_smpc_enable_retail(void) {
+    if (!saturn_netlink_smpc_issue(SATURN_SMPC_CMD_NEOFF)) return false;
+    saturn_netlink_power_delay();
+    if (!saturn_netlink_smpc_issue(SATURN_SMPC_CMD_NEON)) return false;
+    SATURN_SCU_ASR0 = 0x00000021u;
+    return saturn_smpc_wait_ready();
+}
+
+/**
  * Power off the NetLink modem via SMPC.
  *
  * @return true if SMPC acknowledged the command, false on timeout.
@@ -200,7 +251,7 @@ static inline bool saturn_netlink_smpc_disable(void) {
  * Register Access
  *
  * Saturn-specific quirk: after each UART register access (read or write),
- * 0xFF must be written to address 0x2582503D. This address appears in the
+ * a byte must be written to address 0x2582503D. This address appears in the
  * Yabause NetlinkWriteByte handler (case 0x2503D, marked "???") and was
  * documented by CyberWarriorX on SegaXtreme. The exact purpose is unknown
  * but omitting it causes communication failures on real hardware.
@@ -210,15 +261,17 @@ static inline bool saturn_netlink_smpc_disable(void) {
  * ========================================================================= */
 
 /**
- * Post-access quirk address. Write 0xFF here after every register access.
+ * Post-access quirk address and default value. A UART with retail_quirk
+ * set writes 0x00 instead, as the retail XBAND driver does.
  */
 #define SATURN_NETLINK_QUIRK_ADDR  (*(volatile uint8_t*)0x2582503D)
+#define SATURN_NETLINK_QUIRK_VALUE 0xFF
 
 /**
  * Perform the required post-access write.
  */
 #define SATURN_NETLINK_POST_ACCESS() \
-    do { SATURN_NETLINK_QUIRK_ADDR = 0xFF; } while (0)
+    do { SATURN_NETLINK_QUIRK_ADDR = SATURN_NETLINK_QUIRK_VALUE; } while (0)
 
 /**
  * Raw register address (no quirk). Use saturn_uart_reg_read/write instead
@@ -227,6 +280,10 @@ static inline bool saturn_netlink_smpc_disable(void) {
  */
 #define SATURN_UART_REG_RAW(u, n) \
     (*(volatile uint8_t*)((u)->base + (uint32_t)(n) * (u)->stride))
+
+#define SATURN_NETLINK_POST_ACCESS_FOR(u) do { \
+    SATURN_NETLINK_QUIRK_ADDR = (u)->retail_quirk ? 0x00 : SATURN_NETLINK_QUIRK_VALUE; \
+} while (0)
 
 /* Host tests only: route register access to a fake UART. */
 #ifdef SATURN_UART_TEST_HOOKS
@@ -243,7 +300,7 @@ static inline uint8_t saturn_uart_reg_read(const saturn_uart16550_t* uart,
     return saturn_uart_test_read(uart, reg);
 #else
     uint8_t val = SATURN_UART_REG_RAW(uart, reg);
-    SATURN_NETLINK_POST_ACCESS();
+    SATURN_NETLINK_POST_ACCESS_FOR(uart);
     return val;
 #endif
 }
@@ -257,7 +314,7 @@ static inline void saturn_uart_reg_write(const saturn_uart16550_t* uart,
     saturn_uart_test_write(uart, reg, val);
 #else
     SATURN_UART_REG_RAW(uart, reg) = val;
-    SATURN_NETLINK_POST_ACCESS();
+    SATURN_NETLINK_POST_ACCESS_FOR(uart);
 #endif
 }
 
@@ -473,6 +530,47 @@ static inline void saturn_uart_init(const saturn_uart16550_t* uart,
 
     /* Stabilization delay — modem needs time after DTR/RTS assertion */
     for (volatile int i = 0; i < 50000; i++);
+}
+
+#define SATURN_UART_DIVISOR_RETAIL 8   /* 14400 bps at 1.8432 MHz */
+
+/** XBAND profile: dummy read the retail driver issues after each access in init and ISR. */
+static inline void saturn_uart_settle(void) {
+    (void)SATURN_NETLINK_SETTLE_ADDR;
+}
+
+/**
+ * XBAND profile UART init, retail order: clear pending status, drain 16 RX
+ * bytes, reset then enable the FIFOs (trigger 14), divisor, 8N1, IER=0
+ * (the IRQ path raises it), MCR=DTR|RTS|OUT2.
+ * @param divisor  0 = SATURN_UART_DIVISOR_RETAIL.
+ */
+static inline void saturn_uart_init_retail(const saturn_uart16550_t* uart,
+                                            uint16_t divisor) {
+    if (divisor == 0) divisor = SATURN_UART_DIVISOR_RETAIL;
+
+    (void)saturn_uart_reg_read(uart, SATURN_UART_MSR); saturn_uart_settle();
+    (void)saturn_uart_reg_read(uart, SATURN_UART_LSR); saturn_uart_settle();
+    (void)saturn_uart_reg_read(uart, SATURN_UART_IIR); saturn_uart_settle();
+    SATURN_SCU_AIACK = 1;
+    for (int i = 0; i < 16; i++) (void)saturn_uart_reg_read(uart, SATURN_UART_RBR);
+
+    saturn_uart_reg_write(uart, SATURN_UART_FCR,
+        SATURN_UART_FCR_RXRESET | SATURN_UART_FCR_TXRESET);         saturn_uart_settle();
+    saturn_uart_reg_write(uart, SATURN_UART_FCR, 0xC9);             saturn_uart_settle();
+    saturn_uart_reg_write(uart, SATURN_UART_LCR, SATURN_UART_LCR_DLAB); saturn_uart_settle();
+    saturn_uart_reg_write(uart, SATURN_UART_DLL, (uint8_t)divisor);     saturn_uart_settle();
+    saturn_uart_reg_write(uart, SATURN_UART_DLM, (uint8_t)(divisor >> 8)); saturn_uart_settle();
+    saturn_uart_reg_write(uart, SATURN_UART_LCR, SATURN_UART_LCR_8N1);  saturn_uart_settle();
+    saturn_uart_reg_write(uart, SATURN_UART_IER, 0x00);             saturn_uart_settle();
+    saturn_uart_reg_write(uart, SATURN_UART_MCR,
+        SATURN_UART_MCR_DTR | SATURN_UART_MCR_RTS | SATURN_UART_MCR_OUT2);
+    saturn_uart_settle();
+}
+
+/** True if MSR reports carrier (DCD). */
+static inline bool saturn_uart_dcd(const saturn_uart16550_t* uart) {
+    return (saturn_uart_reg_read(uart, SATURN_UART_MSR) & SATURN_UART_MSR_DCD) != 0;
 }
 
 /* =========================================================================

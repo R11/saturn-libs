@@ -326,7 +326,7 @@ static saturn_io_status_t detect_modem(void)
         }
 
         for (i = 0; i < saturn_io_modem_addr_count; i++) {
-            saturn_uart16550_t probe;
+            saturn_uart16550_t probe = {0};
             probe.base   = saturn_io_modem_addrs[i].base;
             probe.stride = saturn_io_modem_addrs[i].stride;
 
@@ -954,7 +954,7 @@ bool saturn_io_is_modem_present(void)
     if (!saturn_netlink_smpc_enable()) return false;
 
     for (int i = 0; i < saturn_io_modem_addr_count; i++) {
-        saturn_uart16550_t probe;
+        saturn_uart16550_t probe = {0};
         probe.base   = saturn_io_modem_addrs[i].base;
         probe.stride = saturn_io_modem_addrs[i].stride;
         if (saturn_uart_detect(&probe)) {

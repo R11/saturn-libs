@@ -199,7 +199,7 @@ saturn_io_connect_tick_result_t saturn_io_connect_tick(void)
         /* Scan all known modem addresses (shared table owned by net.c).
          * One pass per tick is enough; if none detect, fail out. */
         for (int i = 0; i < saturn_io_modem_addr_count; i++) {
-            saturn_uart16550_t probe;
+            saturn_uart16550_t probe = {0};
             probe.base   = saturn_io_modem_addrs[i].base;
             probe.stride = saturn_io_modem_addrs[i].stride;
             if (saturn_uart_detect(&probe)) {
