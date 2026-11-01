@@ -55,6 +55,7 @@ struct saturn_io_net_s {
     saturn_uart16550_t          uart;
     saturn_io_frame_rx_t    rx;
     bool                        uart_found;
+    bool                        uart_open;      /* saturn_io_open(): raw I/O with no call */
     int                         reconnect_attempts;
     saturn_io_ringbuf_t     ringbuf;
     bool                        irq_active;

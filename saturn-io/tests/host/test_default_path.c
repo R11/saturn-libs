@@ -217,6 +217,37 @@ int main(int argc, char** argv)
           saturn_io_handover() == SATURN_IO_ERR_NOT_CONNECTED);
     finish();
 
+    reset_fake("open");
+    begin(SATURN_IO_MODE_DIAL);
+    check("open: refused in the default profile", saturn_io_open() == SATURN_IO_ERR_INVALID_CONFIG);
+    finish();
+    {
+        saturn_io_config_t cfg = SATURN_IO_DEFAULTS;
+        cfg.on_frame = on_frame;
+        cfg.profile = SATURN_IO_PROFILE_XBAND;
+        cfg.mode = SATURN_IO_MODE_ANSWER;    /* DIAL would demand a number */
+        saturn_io_init(&cfg);
+        s_net.uart.base = 0x25895001u;
+        s_net.uart.stride = 4;
+        s_net.uart_found = true;
+    }
+    f.online = true;                     /* a call held by the previous program */
+    f.dcd = true;
+    check("open: XBAND open OK, nothing sent", saturn_io_open() == SATURN_IO_OK && f.tx_n == 0);
+    check("open: DCD of the held call", saturn_io_modem_dcd() == 1);
+    check("open: online marks CONNECTED", saturn_io_online() == SATURN_IO_OK &&
+          saturn_io_get_state() == SATURN_IO_STATE_CONNECTED);
+    {
+        uint8_t rb[8];
+        check("open: raw round trip", saturn_io_write_raw((const uint8_t*)"ab", 2) == 2 &&
+              saturn_io_read_raw(rb, sizeof(rb)) == 2 && memcmp(rb, "ab", 2) == 0);
+    }
+    saturn_io_release();
+    check("open: release sends nothing, call held, IER 0",
+          f.tx_n == 2 && f.online && f.dcd && f.reg[1] == 0 &&
+          saturn_io_get_state() == SATURN_IO_STATE_IDLE);
+    finish();
+
     trace_line("--");
     if (trace) fclose(trace);
     if (failures == 0) { printf("\nAll checks passed.\n"); return 0; }

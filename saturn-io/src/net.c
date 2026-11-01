@@ -1305,7 +1305,7 @@ saturn_io_status_t saturn_io_send(const uint8_t* payload, uint16_t len)
 int saturn_io_read_raw(uint8_t* buf, int max)
 {
     int n = 0;
-    if (s_net.state != SATURN_IO_STATE_CONNECTED || !buf) return 0;
+    if ((s_net.state != SATURN_IO_STATE_CONNECTED && !s_net.uart_open) || !buf) return 0;
     if (s_net.transport) {
         while (n < max && saturn_io_transport_rx_ready(s_net.transport))
             buf[n++] = saturn_io_transport_rx_byte(s_net.transport);
@@ -1318,7 +1318,7 @@ int saturn_io_read_raw(uint8_t* buf, int max)
 
 int saturn_io_write_raw(const uint8_t* buf, int len)
 {
-    if (s_net.state != SATURN_IO_STATE_CONNECTED || !buf || len <= 0) return 0;
+    if ((s_net.state != SATURN_IO_STATE_CONNECTED && !s_net.uart_open) || !buf || len <= 0) return 0;
     for (int i = 0; i < len; i++) {
         if (!direct_putc(buf[i])) {
             s_net.stats.bytes_sent += (uint32_t)i;
@@ -1380,6 +1380,7 @@ void saturn_io_shutdown(void)
 
     s_net.initialized = false;
     s_net.uart_found = false;
+    s_net.uart_open = false;
     saturn_io_set_state(SATURN_IO_STATE_IDLE, SATURN_IO_OK);
 }
 
@@ -1387,14 +1388,52 @@ saturn_io_status_t saturn_io_handover(void)
 {
     if (!s_net.initialized || s_net.state != SATURN_IO_STATE_CONNECTED)
         return SATURN_IO_ERR_NOT_CONNECTED;
+    saturn_io_release();
+    return SATURN_IO_OK;
+}
 
+void saturn_io_release(void)
+{
+    if (!s_net.initialized) return;
     irq_teardown();
     if (!s_net.transport && s_net.uart_found)
         saturn_uart_reg_write(&s_net.uart, SATURN_UART_IER, 0x00);
 
     s_net.initialized = false;
     s_net.uart_found = false;
+    s_net.uart_open = false;
     s_net.state = SATURN_IO_STATE_IDLE;
+}
+
+saturn_io_status_t saturn_io_open(void)
+{
+    uint16_t div;
+
+    if (!s_net.initialized || s_net.transport || !saturn_io_xband())
+        return SATURN_IO_ERR_INVALID_CONFIG;
+    /* A modem left powered by the previous program may be holding a call: no NEOFF then. */
+    if (!s_net.uart_found && !saturn_io_detect_once()) {
+        saturn_io_status_t st = xb_detect_modem();
+        if (st != SATURN_IO_OK) return st;
+    }
+    div = s_net.config.advanced.fixed_baud_divisor;
+    s_net.uart.retail_quirk = 1;
+    saturn_uart_init_retail(&s_net.uart, div);
+    s_net.stats.baud_rate = 1843200UL / (16UL * (div ? div : SATURN_UART_DIVISOR_RETAIL));
+    s_net.uart_open = true;
+    return SATURN_IO_OK;
+}
+
+saturn_io_status_t saturn_io_online(void)
+{
+    saturn_io_at_io_t io = { at_send, at_carrier, 0 };
+
+    if (!s_net.initialized || !s_net.uart_open) return SATURN_IO_ERR_INVALID_CONFIG;
+    memset(&s_net.at, 0, sizeof(s_net.at));
+    s_net.at.io = io;
+    s_net.at.state = SATURN_IO_AT_ONLINE;
+    saturn_io_session_online();
+    saturn_io_set_state(SATURN_IO_STATE_CONNECTED, SATURN_IO_OK);
     return SATURN_IO_OK;
 }
 

@@ -495,6 +495,20 @@ void saturn_io_shutdown(void);
  */
 saturn_io_status_t saturn_io_handover(void);
 
+/** Uninitialise in any state without sending anything or powering the modem off. */
+void saturn_io_release(void);
+
+/**
+ * XBAND profile, after saturn_io_init(): find the modem (powering it only if no
+ * UART answers, so a call left up by the previous program survives), program the
+ * UART, and send nothing. Raw I/O then works with or without a call, for talking
+ * to the modem in command state.
+ */
+saturn_io_status_t saturn_io_open(void);
+
+/** After saturn_io_open(): the caller put the modem in data state; mark the call up. */
+saturn_io_status_t saturn_io_online(void);
+
 /*============================================================================
  * State & Statistics
  *============================================================================*/
@@ -620,7 +634,7 @@ saturn_io_status_t saturn_io_at_command(const char* cmd,
                                                 char* response, int buf_len);
 
 /**
- * Raw link access while CONNECTED, bypassing the length-prefixed framing.
+ * Raw link access while CONNECTED (or opened), bypassing the length-prefixed framing.
  * Do not mix with saturn_io_poll() on the same bytes: poll() feeds the
  * framer. Return the number of bytes read / written.
  */
