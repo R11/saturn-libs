@@ -18,6 +18,7 @@
 #define SATURN_IO_MODEM_H
 
 #include "uart.h"
+#include "at.h"
 #include <string.h>
 
 #define SATURN_IO_MODEM_TIMEOUT       2000000   /* Standard command timeout */
@@ -33,18 +34,7 @@
 #define SATURN_IO_MODEM_PROBE_TIMEOUT   3000000   /* AT probe timeout (~1s) */
 #define SATURN_IO_MODEM_PROBE_ATTEMPTS  3         /* AT attempts per baud rate */
 
-typedef enum {
-    SATURN_IO_MODEM_OK = 0,
-    SATURN_IO_MODEM_ERROR,
-    SATURN_IO_MODEM_TIMEOUT_ERR,
-    SATURN_IO_MODEM_CONNECT,
-    SATURN_IO_MODEM_NO_CARRIER,
-    SATURN_IO_MODEM_BUSY,
-    SATURN_IO_MODEM_NO_DIALTONE,
-    SATURN_IO_MODEM_NO_ANSWER,
-    SATURN_IO_MODEM_RING,
-    SATURN_IO_MODEM_UNKNOWN
-} saturn_io_modem_result_t;
+/* saturn_io_modem_result_t lives in at.h, shared with the AT engine. */
 
 /**
  * Capture the last parsed response for diagnostics.

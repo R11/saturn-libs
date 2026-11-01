@@ -73,6 +73,15 @@ class TestConnectAsync:
         assert "All checks passed." in result.stdout
 
 
+class TestAtEngine:
+    def test_at_session_engine(self):
+        _build_host(["test_at"])
+        result = _run("test_at")
+        assert result.returncode == 0, \
+            "test_at failed:\n%s\n%s" % (result.stdout, result.stderr)
+        assert "All checks passed." in result.stdout
+
+
 class TestDefaultPath:
     def test_default_profile_stream(self):
         _build_host(["test_default_path"])
