@@ -29,6 +29,12 @@ It bundles the bottom layers every NetLink project has to re-write:
   game server.
 - **Hello example** (`examples/hello/`) that dials, sends "hello",
   and prints any echo it receives.
+- **modem-roles example** (`examples/modem-roles/`), an unattended ROM
+  that cycles Dial and Wait, polled and IRQ, in the XBAND profile against
+  a DreamPi-style daemon; `tools/netlink_peer.py` plays the far end.
+- **netlink-dialtest** (`examples/netlink-dialtest/`), a bring-up ROM
+  that probes the UART by polling and by interrupt and shows raw
+  register reads.
 
 It is intentionally protocol-agnostic: the library delivers raw framed
 payloads to your callback and transmits raw framed payloads from your
