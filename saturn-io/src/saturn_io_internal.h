@@ -91,20 +91,24 @@ struct saturn_io_net_s {
 extern struct saturn_io_net_s s_net;
 
 /*============================================================================
- * Known NetLink UART base addresses.
- *
- * Single definition (src/net.c) shared by the blocking detect path, the
- * async state machine and saturn_io_is_modem_present(). Do not copy this
- * table into another translation unit.
+ * UART windows: candidate 0 is the confirmed NetLink window, then
+ * config.advanced.extra_uart_addrs in order.
  *============================================================================*/
 
-typedef struct {
-    uint32_t base;
-    uint32_t stride;
-} saturn_io_modem_addr_t;
+#define SATURN_IO_NETLINK_UART_BASE   0x25895001u
+#define SATURN_IO_NETLINK_UART_STRIDE 4u
 
-extern const saturn_io_modem_addr_t saturn_io_modem_addrs[];
-extern const int saturn_io_modem_addr_count;
+/* How long after power-up a silent bus (no candidate answering at all) is
+ * polled before detection gives up; a window that answers gets the full wait. */
+#ifndef SATURN_IO_ABSENT_MS
+#define SATURN_IO_ABSENT_MS 250u
+#endif
+
+int saturn_io_uart_candidate_count(void);
+saturn_uart16550_t saturn_io_uart_candidate(int i);
+
+/* 1: found and cached; 0: something answered but no 16550 passed; -1: all silent. */
+int saturn_io_detect_scan(void);
 
 /* Helpers shared between translation units. */
 void saturn_io_set_state(saturn_io_state_t new_state,

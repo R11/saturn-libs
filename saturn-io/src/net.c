@@ -26,29 +26,42 @@
 #include "at.c"
 
 /*============================================================================
- * Known Modem Hardware Addresses
+ * UART windows
  *
- * The Saturn NetLink modem (MK-80118) uses a 16550 UART on the A-bus.
- * Different hardware revisions and emulators may use different base
- * addresses and register strides. We probe all known variants.
- *
- * Non-static and declared in saturn_io_internal.h so connect_async.c and
- * saturn_io_is_modem_present() share this one table instead of keeping
- * their own copies in sync.
+ * Only the confirmed NetLink window is probed by default; anything else
+ * comes from config.advanced.extra_uart_addrs.
  *============================================================================*/
 
-const saturn_io_modem_addr_t saturn_io_modem_addrs[] = {
-    { 0x25895001, 4 },  /* NetLink MK-80118 (confirmed on real hardware) */
-    { 0x04895001, 4 },  /* Emulator mapping */
-    { 0x25895001, 2 },  /* HSS-0127 candidate: byte-spaced registers */
-    { 0x25895000, 4 },  /* Even-byte base variant */
-    { 0x25895000, 2 },  /* Even-byte + byte-spaced */
-    { 0x25894001, 4 },  /* Alternate A-bus offset */
-    { 0x25894001, 2 },  /* Alternate + byte-spaced */
+const saturn_io_uart_addr_t saturn_io_unconfirmed_uart_addrs[] = {
+    { 0x25895001, 2 },
+    { 0x25895000, 4 },
+    { 0x25895000, 2 },
+    { 0x25894001, 4 },
+    { 0x25894001, 2 },
 };
 
-const int saturn_io_modem_addr_count =
-    (int)(sizeof(saturn_io_modem_addrs) / sizeof(saturn_io_modem_addrs[0]));
+const int saturn_io_unconfirmed_uart_addr_count =
+    (int)(sizeof(saturn_io_unconfirmed_uart_addrs) / sizeof(saturn_io_unconfirmed_uart_addrs[0]));
+
+int saturn_io_uart_candidate_count(void)
+{
+    const saturn_io_advanced_t* adv = &s_net.config.advanced;
+    return 1 + ((adv->extra_uart_addrs && adv->extra_uart_addr_count > 0)
+                    ? adv->extra_uart_addr_count : 0);
+}
+
+saturn_uart16550_t saturn_io_uart_candidate(int i)
+{
+    saturn_uart16550_t u = {0};
+    if (i == 0) {
+        u.base = SATURN_IO_NETLINK_UART_BASE;
+        u.stride = SATURN_IO_NETLINK_UART_STRIDE;
+    } else {
+        u.base = s_net.config.advanced.extra_uart_addrs[i - 1].base;
+        u.stride = s_net.config.advanced.extra_uart_addrs[i - 1].stride;
+    }
+    return u;
+}
 
 /*============================================================================
  * Interrupt-Driven RX -- Ring Buffer (RX path)
@@ -440,6 +453,8 @@ static saturn_io_status_t detect_modem(void)
     int pass, i;
 
     for (pass = 0; pass < 2; pass++) {
+        bool heard = false;
+
         if (pass == 0) {
             saturn_io_report("Powering on modem...");
             if (!saturn_netlink_smpc_enable()) {
@@ -452,13 +467,11 @@ static saturn_io_status_t detect_modem(void)
             for (volatile uint32_t d = 0; d < 4000000; d++);
         }
 
-        for (i = 0; i < saturn_io_modem_addr_count; i++) {
-            saturn_uart16550_t probe = {0};
-            probe.base   = saturn_io_modem_addrs[i].base;
-            probe.stride = saturn_io_modem_addrs[i].stride;
-
+        for (i = 0; i < saturn_io_uart_candidate_count(); i++) {
+            saturn_uart16550_t probe = saturn_io_uart_candidate(i);
             saturn_uart_detect_result_t r = saturn_uart_detect_verbose(&probe);
 
+            if (r.look != SATURN_UART_SILENT) heard = true;
             if (r.detected) {
                 s_net.uart = probe;
                 s_net.uart_found = true;
@@ -466,7 +479,7 @@ static saturn_io_status_t detect_modem(void)
                 return SATURN_IO_OK;
             }
 
-            if (r.lsr != 0xFF && r.lsr != 0x00 &&
+            if (r.look == SATURN_UART_PLAUSIBLE && r.lsr != 0x00 &&
                 (r.lsr & (SATURN_UART_LSR_THRE | SATURN_UART_LSR_TEMT))) {
                 s_net.uart = probe;
                 if (saturn_io_modem_probe(&s_net.uart)
@@ -477,6 +490,7 @@ static saturn_io_status_t detect_modem(void)
                 }
             }
         }
+        if (!heard) break;   /* nothing on the bus: settling longer will not help */
     }
     return SATURN_IO_ERR_NO_MODEM;
 }
@@ -632,27 +646,39 @@ static int at_carrier(void* user)
     return saturn_uart_dcd(&s_net.uart) ? 1 : 0;
 }
 
-bool saturn_io_detect_once(void)
+int saturn_io_detect_scan(void)
 {
-    for (int i = 0; i < saturn_io_modem_addr_count; i++) {
-        saturn_uart16550_t probe = {0};
-        probe.base   = saturn_io_modem_addrs[i].base;
-        probe.stride = saturn_io_modem_addrs[i].stride;
-        if (saturn_uart_detect(&probe)) {
+    int heard = -1;
+    for (int i = 0; i < saturn_io_uart_candidate_count(); i++) {
+        saturn_uart16550_t probe = saturn_io_uart_candidate(i);
+        saturn_uart_look_t look = saturn_uart_look(&probe);
+        if (look == SATURN_UART_SILENT) continue;
+        heard = 0;
+        if (look == SATURN_UART_PLAUSIBLE && saturn_uart_scratch_test(&probe)) {
             s_net.uart = probe;
             s_net.uart_found = true;
-            return true;
+            return 1;
         }
     }
-    return false;
+    return heard;
 }
 
-/* The modem controller boots after NEON; poll for its UART instead of a fixed settle. */
+bool saturn_io_detect_once(void)
+{
+    return saturn_io_detect_scan() > 0;
+}
+
+/* The modem controller boots after NEON; poll for its UART instead of a fixed
+ * settle, but give up early if nothing has answered at all. */
 static bool detect_with_retry(uint32_t budget_ms)
 {
     uint32_t start = saturn_io_now_ms();
+    bool heard = false;
     do {
-        if (saturn_io_detect_once()) return true;
+        int r = saturn_io_detect_scan();
+        if (r > 0) return true;
+        if (r == 0) heard = true;
+        if (!heard && saturn_io_now_ms() - start >= SATURN_IO_ABSENT_MS) return false;
     } while (saturn_io_now_ms() - start < budget_ms);
     return false;
 }
@@ -1467,18 +1493,8 @@ bool saturn_io_is_modem_present(void)
 
     if (!saturn_netlink_smpc_enable()) return false;
 
-    for (int i = 0; i < saturn_io_modem_addr_count; i++) {
-        saturn_uart16550_t probe = {0};
-        probe.base   = saturn_io_modem_addrs[i].base;
-        probe.stride = saturn_io_modem_addrs[i].stride;
-        if (saturn_uart_detect(&probe)) {
-            /* Cache so a following connect() skips detection. */
-            s_net.uart       = probe;
-            s_net.uart_found = true;
-            return true;
-        }
-    }
-    return false;
+    /* Caches the UART so a following connect() skips detection. */
+    return saturn_io_detect_once();
 }
 
 saturn_io_stats_t saturn_io_get_stats(void)   { return s_net.stats; }

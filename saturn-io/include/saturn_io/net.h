@@ -46,7 +46,7 @@
  *
  * The library handles:
  *   - SMPC power-on for the NetLink modem
- *   - Multi-address UART detection (7 known hardware variants)
+ *   - UART detection at 0x25895001 (other windows by opt-in only)
  *   - Auto-baud modem probing (9600, 19200, 4800, 2400) or pinned baud
  *   - AT initialization (ATZ, ATE0, ATX3, ATV1)
  *   - Dial-out or answer-mode connection
@@ -218,6 +218,19 @@ typedef enum {
     SATURN_IO_PROFILE_XBAND
 } saturn_io_profile_t;
 
+/** A UART window to probe: register n is at base + n * stride. */
+typedef struct {
+    uint32_t base;
+    uint32_t stride;
+} saturn_io_uart_addr_t;
+
+/**
+ * Unverified NetLink windows the library used to probe by default, all in
+ * A-bus CS2. Opt in with advanced.extra_uart_addrs; none has been seen on hardware.
+ */
+extern const saturn_io_uart_addr_t saturn_io_unconfirmed_uart_addrs[];
+extern const int saturn_io_unconfirmed_uart_addr_count;
+
 /**
  * Less-common configuration knobs.
  *
@@ -273,6 +286,12 @@ typedef struct {
     /* XBAND profile only: millisecond clock for AT timeouts. NULL = count
      * VDP2 VBlanks. */
     uint32_t (*clock_ms)(void* user);
+
+    /* Windows probed after 0x25895001/4, in order. NULL = none. Detection
+     * scratch-tests any window that reads like a 16550, so never list one
+     * that a RAM or backup cartridge can occupy (A-bus CS0/CS1). */
+    const saturn_io_uart_addr_t* extra_uart_addrs;
+    int      extra_uart_addr_count;
 } saturn_io_advanced_t;
 
 /**
@@ -338,6 +357,8 @@ typedef struct {
         .tx_buffer_size         = 0,              \
         .init_string            = 0,              \
         .clock_ms               = 0,              \
+        .extra_uart_addrs       = 0,              \
+        .extra_uart_addr_count  = 0,              \
     }                                             \
 }
 
@@ -538,8 +559,11 @@ bool saturn_io_is_connected(void);
  *      commands.
  *   2. If a UART was already located (by a previous call, or by a
  *      previous connect), re-verify that one and return.
- *   3. Otherwise power the modem on via SMPC and scan the known
- *      NetLink base addresses with the 16550 scratch-register test.
+ *   3. Otherwise power the modem on via SMPC and look for a 16550 at
+ *      0x25895001 (plus advanced.extra_uart_addrs). Nothing is written
+ *      to a window until its registers read like a 16550, and with no
+ *      answer at all the XBAND profile gives up after
+ *      SATURN_IO_ABSENT_MS instead of the full power-up wait.
  *
  * Cost: on a machine with no SMPC response, one bounded SMPC wait. On
  * real hardware, an SMPC power cycle plus its settle delay (order of
@@ -553,7 +577,7 @@ bool saturn_io_is_connected(void);
  * Not meaningful when a transport override is configured (there is no
  * modem in that path) -- returns false.
  *
- * @return true if a 16550 answered at a known NetLink address.
+ * @return true if a 16550 answered at a probed NetLink address.
  */
 bool saturn_io_is_modem_present(void);
 

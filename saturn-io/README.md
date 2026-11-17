@@ -154,11 +154,21 @@ if (saturn_io_is_modem_present()) {
 
 `saturn_io_is_modem_present()` does a bounded SMPC liveness check first
 and returns `false` immediately if SF never clears, without touching a
-single UART register.  If SMPC is alive it powers the modem on and scans
-the known NetLink base addresses.  It never probes baud rates and never
+single UART register.  If SMPC is alive it powers the modem on and looks
+for a 16550 at 0x25895001 (stride 4) only.  It never probes baud rates and never
 dials, and it caches a detected UART so a following `saturn_io_connect()`
 skips detection.  It does not require `saturn_io_init()`, but
 `saturn_io_init()` and `saturn_io_shutdown()` clear the cache.
+
+Detection reads LSR, IIR, LCR and MCR first and writes nothing (not even
+the scratch-register test) unless they read like a 16550.  When nothing
+answers at all after power-up, the XBAND profile stops polling after
+`SATURN_IO_ABSENT_MS` (250 ms) instead of 3 s, and the default profile
+skips its second, extended-settle pass.  Other windows are probed only
+when listed in `cfg.advanced.extra_uart_addrs`; the windows older
+versions scanned by default are in `saturn_io_unconfirmed_uart_addrs`.
+Never list an address in A-bus CS0/CS1 (0x22000000-0x24FFFFFF): a RAM
+or backup-RAM cartridge lives there.
 
 ## End-to-end testing without hardware
 

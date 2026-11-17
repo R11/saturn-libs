@@ -75,6 +75,7 @@ typedef enum {
 
 /* XBAND profile: ticks to keep polling for the UART after NEON (~3 s). */
 #define ASYNC_XB_DETECT_TICKS 180
+#define ASYNC_XB_ABSENT_TICKS ((int)((SATURN_IO_ABSENT_MS * 60u + 999u) / 1000u))
 
 /* Single-slot async state -- the library only supports one connect
  * at a time; this matches the blocking API. */
@@ -84,6 +85,7 @@ static saturn_io_connect_tick_result_t s_fail_result =
 
 /* Per-phase settle counter (decremented per tick). */
 static int s_settle_ticks;
+static bool s_xb_heard;   /* a UART window answered during ASYNC_XB_DETECT */
 
 /* Outer dial budget, in ticks. Seeded from dial_timeout_secs at start
  * (approx: one "tick" ~= one frame ~= 1/60 s, so secs * 60 is a
@@ -153,17 +155,22 @@ static saturn_io_connect_tick_result_t xb_tick(void)
         s_async_state = ASYNC_XB_DETECT;
         return SATURN_IO_TICK_IN_PROGRESS;
 
-    case ASYNC_XB_DETECT:
-        if (saturn_io_detect_once()) {
+    case ASYNC_XB_DETECT: {
+        int scan = saturn_io_detect_scan();
+        if (scan > 0) {
             saturn_io_report("Modem found");
             saturn_io_set_state(SATURN_IO_STATE_CONNECTING, SATURN_IO_OK);
             saturn_io_session_begin(s_net.config.advanced.fixed_baud_divisor);
             s_async_state = ASYNC_XB_SESSION;
             return SATURN_IO_TICK_IN_PROGRESS;
         }
-        if (--s_settle_ticks > 0) return SATURN_IO_TICK_IN_PROGRESS;
+        if (scan == 0) s_xb_heard = true;
+        if (--s_settle_ticks > 0 &&
+            (s_xb_heard || ASYNC_XB_DETECT_TICKS - s_settle_ticks < ASYNC_XB_ABSENT_TICKS))
+            return SATURN_IO_TICK_IN_PROGRESS;
         saturn_io_report("No modem");
         return async_fail(SATURN_IO_STATE_ERROR, SATURN_IO_ERR_NO_MODEM);
+    }
 
     case ASYNC_XB_SESSION: {
         saturn_io_at_state_t st = saturn_io_session_pump();
@@ -207,6 +214,7 @@ saturn_io_status_t saturn_io_connect_start(void)
 
     if (saturn_io_xband()) {
         s_settle_ticks = ASYNC_XB_DETECT_TICKS;
+        s_xb_heard = false;
         s_fail_result = SATURN_IO_TICK_ERR_INTERNAL;
         if (s_net.uart_found) {
             saturn_io_set_state(SATURN_IO_STATE_CONNECTING, SATURN_IO_OK);
@@ -276,21 +284,12 @@ saturn_io_connect_tick_result_t saturn_io_connect_tick(void)
         return SATURN_IO_TICK_IN_PROGRESS;
 
     case ASYNC_DETECT: {
-        /* Scan all known modem addresses (shared table owned by net.c).
-         * One pass per tick is enough; if none detect, fail out. */
-        for (int i = 0; i < saturn_io_modem_addr_count; i++) {
-            saturn_uart16550_t probe = {0};
-            probe.base   = saturn_io_modem_addrs[i].base;
-            probe.stride = saturn_io_modem_addrs[i].stride;
-            if (saturn_uart_detect(&probe)) {
-                s_net.uart = probe;
-                s_net.uart_found = true;
-                saturn_io_report("Async: modem found");
-                saturn_io_set_state(SATURN_IO_STATE_PROBING,
-                                         SATURN_IO_OK);
-                s_async_state = ASYNC_PROBE;
-                return SATURN_IO_TICK_IN_PROGRESS;
-            }
+        /* One pass over the candidate windows; if none detect, fail out. */
+        if (saturn_io_detect_once()) {
+            saturn_io_report("Async: modem found");
+            saturn_io_set_state(SATURN_IO_STATE_PROBING, SATURN_IO_OK);
+            s_async_state = ASYNC_PROBE;
+            return SATURN_IO_TICK_IN_PROGRESS;
         }
         saturn_io_report("Async: no modem");
         saturn_io_set_state(SATURN_IO_STATE_ERROR,

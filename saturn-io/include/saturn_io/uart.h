@@ -93,7 +93,13 @@ static volatile uint32_t saturn_scu_host_aiack, saturn_scu_host_asr0;
 static volatile uint8_t saturn_netlink_host_settle;
 
 #define SATURN_SMPC_COMREG  saturn_smpc_host_comreg
+#ifdef SATURN_UART_BUS_HOOKS
+/* Bus-level host tests supply an SMPC that answers. */
+volatile uint8_t* saturn_smpc_test_sf(void);
+#define SATURN_SMPC_SF      (*saturn_smpc_test_sf())
+#else
 #define SATURN_SMPC_SF      saturn_smpc_host_sf
+#endif
 #define SATURN_SMPC_IREG(n) saturn_smpc_host_ireg[(n)]
 #define SATURN_SCU_AIACK    saturn_scu_host_aiack
 #define SATURN_SCU_ASR0     saturn_scu_host_asr0
@@ -291,6 +297,37 @@ uint8_t saturn_uart_test_read(const saturn_uart16550_t* uart, int reg);
 void saturn_uart_test_write(const saturn_uart16550_t* uart, int reg, uint8_t val);
 #endif
 
+/* Host tests only: route every A-bus byte access (registers and quirk) to a fake bus. */
+#ifdef SATURN_UART_BUS_HOOKS
+uint8_t saturn_uart_bus_read(uint32_t addr);
+void saturn_uart_bus_write(uint32_t addr, uint8_t val);
+#endif
+
+/** Register access without the post-access quirk (detection only). */
+static inline uint8_t saturn_uart_raw_read(const saturn_uart16550_t* uart, int reg) {
+#ifdef SATURN_UART_BUS_HOOKS
+    return saturn_uart_bus_read(uart->base + (uint32_t)reg * uart->stride);
+#else
+    return SATURN_UART_REG_RAW(uart, reg);
+#endif
+}
+
+static inline void saturn_uart_raw_write(const saturn_uart16550_t* uart, int reg, uint8_t val) {
+#ifdef SATURN_UART_BUS_HOOKS
+    saturn_uart_bus_write(uart->base + (uint32_t)reg * uart->stride, val);
+#else
+    SATURN_UART_REG_RAW(uart, reg) = val;
+#endif
+}
+
+static inline void saturn_uart_post_access(const saturn_uart16550_t* uart) {
+#ifdef SATURN_UART_BUS_HOOKS
+    saturn_uart_bus_write(0x2582503Du, uart->retail_quirk ? 0x00 : SATURN_NETLINK_QUIRK_VALUE);
+#else
+    SATURN_NETLINK_POST_ACCESS_FOR(uart);
+#endif
+}
+
 /**
  * Read a UART register with post-access quirk.
  */
@@ -299,8 +336,8 @@ static inline uint8_t saturn_uart_reg_read(const saturn_uart16550_t* uart,
 #ifdef SATURN_UART_TEST_HOOKS
     return saturn_uart_test_read(uart, reg);
 #else
-    uint8_t val = SATURN_UART_REG_RAW(uart, reg);
-    SATURN_NETLINK_POST_ACCESS_FOR(uart);
+    uint8_t val = saturn_uart_raw_read(uart, reg);
+    saturn_uart_post_access(uart);
     return val;
 #endif
 }
@@ -313,8 +350,8 @@ static inline void saturn_uart_reg_write(const saturn_uart16550_t* uart,
 #ifdef SATURN_UART_TEST_HOOKS
     saturn_uart_test_write(uart, reg, val);
 #else
-    SATURN_UART_REG_RAW(uart, reg) = val;
-    SATURN_NETLINK_POST_ACCESS_FOR(uart);
+    saturn_uart_raw_write(uart, reg, val);
+    saturn_uart_post_access(uart);
 #endif
 }
 
@@ -412,45 +449,62 @@ static inline void saturn_uart_reg_write(const saturn_uart16550_t* uart,
 /* =========================================================================
  * Detection
  *
- * Detection uses SATURN_UART_REG_RAW (no post-access quirk) because
- * during probing we don't yet know if the quirk address is valid. Once
- * a UART is found and selected, all subsequent access uses the
- * saturn_uart_reg_read/write functions which include the quirk.
+ * Detection never uses the post-access quirk (a write to 0x2582503D), and
+ * writes nothing until saturn_uart_look() has read a 16550 signature.
  * ========================================================================= */
 
+typedef enum {
+    SATURN_UART_SILENT = 0,   /* open bus (LSR 0xFF) or one value on every register */
+    SATURN_UART_FOREIGN,      /* something answered, but not a 16550 */
+    SATURN_UART_PLAUSIBLE     /* reads like a 16550; safe to scratch-test */
+} saturn_uart_look_t;
+
 /**
- * Detect a 16550 UART at the configured base address.
- *
- * Tests:
- * 1. LSR must not be 0xFF (open bus / no device)
- * 2. Scratch register write/readback must match
+ * Read-only 16550 signature: LSR, IIR, LCR, MCR (no RBR or MSR, so a live
+ * call loses no byte and no delta). Reserved IIR bits 4-5 and MCR bits 5-7
+ * read 0, TEMT implies THRE, and IIR bit 0 is set when IER enables nothing.
+ */
+static inline saturn_uart_look_t saturn_uart_look(const saturn_uart16550_t* uart) {
+    uint8_t lsr = saturn_uart_raw_read(uart, SATURN_UART_LSR);
+    uint8_t iir = saturn_uart_raw_read(uart, SATURN_UART_IIR);
+    uint8_t lcr = saturn_uart_raw_read(uart, SATURN_UART_LCR);
+    uint8_t mcr = saturn_uart_raw_read(uart, SATURN_UART_MCR);
+
+    if (lsr == 0xFF || (lsr == iir && iir == lcr && lcr == mcr))
+        return SATURN_UART_SILENT;
+    if ((iir & 0x30) || (mcr & 0xE0))
+        return SATURN_UART_FOREIGN;
+    if ((lsr & SATURN_UART_LSR_TEMT) && !(lsr & SATURN_UART_LSR_THRE))
+        return SATURN_UART_FOREIGN;
+    if (!(lcr & SATURN_UART_LCR_DLAB) && !(iir & SATURN_UART_IIR_NOINT)
+            && (saturn_uart_raw_read(uart, SATURN_UART_IER) & 0x0F) == 0)
+        return SATURN_UART_FOREIGN;
+    return SATURN_UART_PLAUSIBLE;
+}
+
+static inline bool saturn_uart_scratch_test(const saturn_uart16550_t* uart) {
+    saturn_uart_raw_write(uart, SATURN_UART_SCR, 0xA5);
+    for (volatile int i = 0; i < 100; i++);
+    if (saturn_uart_raw_read(uart, SATURN_UART_SCR) != 0xA5) return false;
+    saturn_uart_raw_write(uart, SATURN_UART_SCR, 0x5A);
+    for (volatile int i = 0; i < 100; i++);
+    return saturn_uart_raw_read(uart, SATURN_UART_SCR) == 0x5A;
+}
+
+/**
+ * Detect a 16550 at the configured base: the read-only signature, then a
+ * scratch-register write/readback.
  *
  * @return true if a 16550 appears to be present
  */
 static inline bool saturn_uart_detect(const saturn_uart16550_t* uart) {
-    uint8_t lsr, scr_read;
-
-    /* Read LSR — open bus reads 0xFF on Saturn */
-    lsr = SATURN_UART_REG_RAW(uart, SATURN_UART_LSR);
-    if (lsr == 0xFF) return false;
-
-    /* Scratch register write/readback test */
-    SATURN_UART_REG_RAW(uart, SATURN_UART_SCR) = 0xA5;
-    for (volatile int i = 0; i < 100; i++); /* brief settle */
-    scr_read = SATURN_UART_REG_RAW(uart, SATURN_UART_SCR);
-    if (scr_read != 0xA5) return false;
-
-    SATURN_UART_REG_RAW(uart, SATURN_UART_SCR) = 0x5A;
-    for (volatile int i = 0; i < 100; i++);
-    scr_read = SATURN_UART_REG_RAW(uart, SATURN_UART_SCR);
-    if (scr_read != 0x5A) return false;
-
-    return true;
+    return saturn_uart_look(uart) == SATURN_UART_PLAUSIBLE
+        && saturn_uart_scratch_test(uart);
 }
 
 /**
  * Extended detection that logs individual register values.
- * Fills result fields for diagnostic display.
+ * scr_a5/scr_5a are 0 when the signature failed and nothing was written.
  */
 typedef struct {
     uint8_t lsr;
@@ -459,25 +513,27 @@ typedef struct {
     uint8_t scr_a5;    /* readback after writing 0xA5 */
     uint8_t scr_5a;    /* readback after writing 0x5A */
     bool    detected;
+    saturn_uart_look_t look;
 } saturn_uart_detect_result_t;
 
 static inline saturn_uart_detect_result_t
 saturn_uart_detect_verbose(const saturn_uart16550_t* uart) {
-    saturn_uart_detect_result_t r;
+    saturn_uart_detect_result_t r = {0};
 
-    r.lsr = SATURN_UART_REG_RAW(uart, SATURN_UART_LSR);
-    r.msr = SATURN_UART_REG_RAW(uart, SATURN_UART_MSR);
-    r.iir = SATURN_UART_REG_RAW(uart, SATURN_UART_IIR);
+    r.look = saturn_uart_look(uart);
+    r.lsr = saturn_uart_raw_read(uart, SATURN_UART_LSR);
+    r.iir = saturn_uart_raw_read(uart, SATURN_UART_IIR);
+    if (r.look != SATURN_UART_PLAUSIBLE) return r;
 
-    SATURN_UART_REG_RAW(uart, SATURN_UART_SCR) = 0xA5;
+    r.msr = saturn_uart_raw_read(uart, SATURN_UART_MSR);
+    saturn_uart_raw_write(uart, SATURN_UART_SCR, 0xA5);
     for (volatile int i = 0; i < 100; i++);
-    r.scr_a5 = SATURN_UART_REG_RAW(uart, SATURN_UART_SCR);
-
-    SATURN_UART_REG_RAW(uart, SATURN_UART_SCR) = 0x5A;
+    r.scr_a5 = saturn_uart_raw_read(uart, SATURN_UART_SCR);
+    saturn_uart_raw_write(uart, SATURN_UART_SCR, 0x5A);
     for (volatile int i = 0; i < 100; i++);
-    r.scr_5a = SATURN_UART_REG_RAW(uart, SATURN_UART_SCR);
+    r.scr_5a = saturn_uart_raw_read(uart, SATURN_UART_SCR);
 
-    r.detected = (r.lsr != 0xFF) && (r.scr_a5 == 0xA5) && (r.scr_5a == 0x5A);
+    r.detected = (r.scr_a5 == 0xA5) && (r.scr_5a == 0x5A);
     return r;
 }
 
@@ -536,7 +592,11 @@ static inline void saturn_uart_init(const saturn_uart16550_t* uart,
 
 /** XBAND profile: dummy read the retail driver issues after each access in init and ISR. */
 static inline void saturn_uart_settle(void) {
+#ifdef SATURN_UART_BUS_HOOKS
+    (void)saturn_uart_bus_read(0x2580502Du);
+#else
     (void)SATURN_NETLINK_SETTLE_ADDR;
+#endif
 }
 
 /**

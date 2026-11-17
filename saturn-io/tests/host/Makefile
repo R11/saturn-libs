@@ -21,7 +21,8 @@ LIB_SRC  := $(LIB_ROOT)/src
 CPPFLAGS += -I$(LIB_INC) -I$(LIB_SRC)
 
 TESTS := test_init_placeholder test_transport_and_txbuf test_connect_async \
-         test_matchmaking test_heartbeat test_smpc_timeout test_default_path test_at
+         test_matchmaking test_heartbeat test_smpc_timeout test_default_path test_at \
+         test_probe_safety
 
 .PHONY: all clean run
 
@@ -47,6 +48,9 @@ test_smpc_timeout: test_smpc_timeout.c $(LIB_SRC)/net.c $(LIB_SRC)/connect_async
 
 test_default_path: test_default_path.c $(LIB_SRC)/net.c $(LIB_SRC)/connect_async.c
 	$(CC) $(CFLAGS) $(CPPFLAGS) -DSATURN_UART_TEST_HOOKS $^ -o $@
+
+test_probe_safety: test_probe_safety.c $(LIB_SRC)/net.c $(LIB_SRC)/connect_async.c
+	$(CC) $(CFLAGS) $(CPPFLAGS) -DSATURN_UART_BUS_HOOKS $^ -o $@
 
 test_at: test_at.c $(LIB_SRC)/at.c
 	$(CC) $(CFLAGS) $(CPPFLAGS) $^ -o $@
