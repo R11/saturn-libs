@@ -170,6 +170,25 @@ versions scanned by default are in `saturn_io_unconfirmed_uart_addrs`.
 Never list an address in A-bus CS0/CS1 (0x22000000-0x24FFFFFF): a RAM
 or backup-RAM cartridge lives there.
 
+To detect behind a running menu instead of blocking, step the detector
+once a frame on any millisecond clock, then open at the window it found:
+
+```c
+saturn_io_detect_t det;
+saturn_io_detect_begin(&det, now_ms, NULL, 0);
+saturn_io_detect_power_on(&det, now_ms);   /* SMPC: before pad reads start */
+
+/* each frame */
+switch (saturn_io_detect_step(&det, now_ms)) {
+case SATURN_IO_DETECT_PRESENT:   /* saturn_io_init(&cfg); saturn_io_open_at(&det.addr); */
+case SATURN_IO_DETECT_ABSENT:    /* stop stepping */
+case SATURN_IO_DETECT_PENDING:   break;
+}
+```
+
+The blocking paths (XBAND `saturn_io_open()`, `saturn_io_connect()`,
+`saturn_io_is_modem_present()`, and the async connect) run the same step.
+
 ## End-to-end testing without hardware
 
 ```bash

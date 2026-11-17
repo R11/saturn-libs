@@ -104,11 +104,15 @@ extern struct saturn_io_net_s s_net;
 #define SATURN_IO_ABSENT_MS 250u
 #endif
 
+#define SATURN_IO_DETECT_MS 3000u
+
 int saturn_io_uart_candidate_count(void);
 saturn_uart16550_t saturn_io_uart_candidate(int i);
 
-/* 1: found and cached; 0: something answered but no 16550 passed; -1: all silent. */
-int saturn_io_detect_scan(void);
+/* saturn_io_detect_begin() over config.advanced.extra_uart_addrs. */
+void saturn_io_detect_begin_cfg(saturn_io_detect_t* d, uint32_t power_on_ms);
+/* Caches addr as the library's UART. */
+void saturn_io_detect_adopt(const saturn_io_uart_addr_t* addr);
 
 /* Helpers shared between translation units. */
 void saturn_io_set_state(saturn_io_state_t new_state,

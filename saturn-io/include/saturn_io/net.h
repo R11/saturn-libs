@@ -519,6 +519,46 @@ saturn_io_status_t saturn_io_handover(void);
 /** Uninitialise in any state without sending anything or powering the modem off. */
 void saturn_io_release(void);
 
+/*============================================================================
+ * Non-blocking detection
+ *
+ * Needs no saturn_io_init(). Probes 0x25895001/4, then the caller's extra
+ * windows, writing nothing to a window until it reads like a 16550.
+ *============================================================================*/
+
+typedef enum {
+    SATURN_IO_DETECT_PENDING = 0,
+    SATURN_IO_DETECT_PRESENT,     /* detect.addr holds the modem's window */
+    SATURN_IO_DETECT_ABSENT
+} saturn_io_detect_result_t;
+
+typedef struct {
+    const saturn_io_uart_addr_t* extra_uart_addrs;
+    int      extra_uart_addr_count;
+    uint32_t start_ms;
+    bool     heard;               /* some window answered, 16550 or not */
+    bool     found;
+    saturn_io_uart_addr_t addr;
+} saturn_io_detect_t;
+
+/** Start the clock at power_on_ms, on whatever millisecond clock the caller feeds to step. */
+void saturn_io_detect_begin(saturn_io_detect_t* d, uint32_t power_on_ms,
+                            const saturn_io_uart_addr_t* extra, int extra_count);
+
+/**
+ * One scan of the windows. ABSENT once SATURN_IO_ABSENT_MS (250 ms) pass with
+ * nothing answering, or 3 s if something answered; PRESENT stays PRESENT.
+ */
+saturn_io_detect_result_t saturn_io_detect_step(saturn_io_detect_t* d, uint32_t now_ms);
+
+/**
+ * One step; if no modem is already up (a call left by the previous program),
+ * power it with the retail NEOFF/NEON and restart the clock at now_ms.
+ * Issues SMPC commands: call it only while nothing else (e.g. a pad-read
+ * interrupt) can drive the SMPC. Returns false if the SMPC did not respond.
+ */
+bool saturn_io_detect_power_on(saturn_io_detect_t* d, uint32_t now_ms);
+
 /**
  * XBAND profile, after saturn_io_init(): find the modem (powering it only if no
  * UART answers, so a call left up by the previous program survives), program the
@@ -526,6 +566,9 @@ void saturn_io_release(void);
  * to the modem in command state.
  */
 saturn_io_status_t saturn_io_open(void);
+
+/** saturn_io_open() on a window from saturn_io_detect_step(): no probe, no SMPC. */
+saturn_io_status_t saturn_io_open_at(const saturn_io_uart_addr_t* addr);
 
 /** After saturn_io_open(): the caller put the modem in data state; mark the call up. */
 saturn_io_status_t saturn_io_online(void);

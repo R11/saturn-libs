@@ -43,6 +43,14 @@ const saturn_io_uart_addr_t saturn_io_unconfirmed_uart_addrs[] = {
 const int saturn_io_unconfirmed_uart_addr_count =
     (int)(sizeof(saturn_io_unconfirmed_uart_addrs) / sizeof(saturn_io_unconfirmed_uart_addrs[0]));
 
+static saturn_uart16550_t window_at(const saturn_io_uart_addr_t* extra, int i)
+{
+    saturn_uart16550_t u = {0};
+    u.base = i == 0 ? SATURN_IO_NETLINK_UART_BASE : extra[i - 1].base;
+    u.stride = i == 0 ? SATURN_IO_NETLINK_UART_STRIDE : extra[i - 1].stride;
+    return u;
+}
+
 int saturn_io_uart_candidate_count(void)
 {
     const saturn_io_advanced_t* adv = &s_net.config.advanced;
@@ -52,15 +60,7 @@ int saturn_io_uart_candidate_count(void)
 
 saturn_uart16550_t saturn_io_uart_candidate(int i)
 {
-    saturn_uart16550_t u = {0};
-    if (i == 0) {
-        u.base = SATURN_IO_NETLINK_UART_BASE;
-        u.stride = SATURN_IO_NETLINK_UART_STRIDE;
-    } else {
-        u.base = s_net.config.advanced.extra_uart_addrs[i - 1].base;
-        u.stride = s_net.config.advanced.extra_uart_addrs[i - 1].stride;
-    }
-    return u;
+    return window_at(s_net.config.advanced.extra_uart_addrs, i);
 }
 
 /*============================================================================
@@ -646,44 +646,83 @@ static int at_carrier(void* user)
     return saturn_uart_dcd(&s_net.uart) ? 1 : 0;
 }
 
-int saturn_io_detect_scan(void)
+/*============================================================================
+ * Detection: one step implementation for the blocking and polled paths
+ *============================================================================*/
+
+void saturn_io_detect_begin(saturn_io_detect_t* d, uint32_t power_on_ms,
+                            const saturn_io_uart_addr_t* extra, int extra_count)
 {
-    int heard = -1;
-    for (int i = 0; i < saturn_io_uart_candidate_count(); i++) {
-        saturn_uart16550_t probe = saturn_io_uart_candidate(i);
+    memset(d, 0, sizeof(*d));
+    d->extra_uart_addrs = extra;
+    d->extra_uart_addr_count = (extra && extra_count > 0) ? extra_count : 0;
+    d->start_ms = power_on_ms;
+}
+
+saturn_io_detect_result_t saturn_io_detect_step(saturn_io_detect_t* d, uint32_t now_ms)
+{
+    if (d->found) return SATURN_IO_DETECT_PRESENT;
+    for (int i = 0; i <= d->extra_uart_addr_count; i++) {
+        saturn_uart16550_t probe = window_at(d->extra_uart_addrs, i);
         saturn_uart_look_t look = saturn_uart_look(&probe);
         if (look == SATURN_UART_SILENT) continue;
-        heard = 0;
+        d->heard = true;
         if (look == SATURN_UART_PLAUSIBLE && saturn_uart_scratch_test(&probe)) {
-            s_net.uart = probe;
-            s_net.uart_found = true;
-            return 1;
+            d->found = true;
+            d->addr.base = probe.base;
+            d->addr.stride = probe.stride;
+            return SATURN_IO_DETECT_PRESENT;
         }
     }
-    return heard;
+    uint32_t waited = now_ms - d->start_ms;
+    if (waited >= SATURN_IO_DETECT_MS || (!d->heard && waited >= SATURN_IO_ABSENT_MS))
+        return SATURN_IO_DETECT_ABSENT;
+    return SATURN_IO_DETECT_PENDING;
 }
 
+bool saturn_io_detect_power_on(saturn_io_detect_t* d, uint32_t now_ms)
+{
+    if (saturn_io_detect_step(d, now_ms) == SATURN_IO_DETECT_PRESENT) return true;
+    if (!saturn_netlink_smpc_enable_retail()) return false;
+    saturn_io_detect_begin(d, now_ms, d->extra_uart_addrs, d->extra_uart_addr_count);
+    return true;
+}
+
+void saturn_io_detect_begin_cfg(saturn_io_detect_t* d, uint32_t power_on_ms)
+{
+    saturn_io_detect_begin(d, power_on_ms, s_net.config.advanced.extra_uart_addrs,
+                           s_net.config.advanced.extra_uart_addr_count);
+}
+
+void saturn_io_detect_adopt(const saturn_io_uart_addr_t* addr)
+{
+    memset(&s_net.uart, 0, sizeof(s_net.uart));
+    s_net.uart.base = addr->base;
+    s_net.uart.stride = addr->stride;
+    s_net.uart_found = true;
+}
+
+/* One scan of the configured windows; caches the UART if one passes. */
 bool saturn_io_detect_once(void)
 {
-    return saturn_io_detect_scan() > 0;
+    saturn_io_detect_t d;
+    saturn_io_detect_begin_cfg(&d, 0);
+    if (saturn_io_detect_step(&d, 0) != SATURN_IO_DETECT_PRESENT) return false;
+    saturn_io_detect_adopt(&d.addr);
+    return true;
 }
 
-/* The modem controller boots after NEON; poll for its UART instead of a fixed
- * settle, but give up early if nothing has answered at all. */
-static bool detect_with_retry(uint32_t budget_ms)
+/* After power-on: poll the step on the library clock until it decides. */
+static bool detect_after_power_on(void)
 {
-    uint32_t start = saturn_io_now_ms();
-    bool heard = false;
-    do {
-        int r = saturn_io_detect_scan();
-        if (r > 0) return true;
-        if (r == 0) heard = true;
-        if (!heard && saturn_io_now_ms() - start >= SATURN_IO_ABSENT_MS) return false;
-    } while (saturn_io_now_ms() - start < budget_ms);
-    return false;
+    saturn_io_detect_t d;
+    saturn_io_detect_result_t r;
+    saturn_io_detect_begin_cfg(&d, saturn_io_now_ms());
+    while ((r = saturn_io_detect_step(&d, saturn_io_now_ms())) == SATURN_IO_DETECT_PENDING) {}
+    if (r != SATURN_IO_DETECT_PRESENT) return false;
+    saturn_io_detect_adopt(&d.addr);
+    return true;
 }
-
-#define SATURN_IO_DETECT_MS 3000u
 
 /*
  * Returns SATURN_IO_OK, SATURN_IO_ERR_SMPC_TIMEOUT (SMPC never
@@ -696,7 +735,7 @@ static saturn_io_status_t xb_detect_modem(void)
         saturn_io_report("SMPC did not respond (modem absent?)");
         return SATURN_IO_ERR_SMPC_TIMEOUT;
     }
-    if (!detect_with_retry(SATURN_IO_DETECT_MS)) return SATURN_IO_ERR_NO_MODEM;
+    if (!detect_after_power_on()) return SATURN_IO_ERR_NO_MODEM;
     saturn_io_report("Modem found");
     return SATURN_IO_OK;
 }
@@ -1433,10 +1472,16 @@ void saturn_io_release(void)
 
 saturn_io_status_t saturn_io_open(void)
 {
+    return saturn_io_open_at(0);
+}
+
+saturn_io_status_t saturn_io_open_at(const saturn_io_uart_addr_t* addr)
+{
     uint16_t div;
 
     if (!s_net.initialized || s_net.transport || !saturn_io_xband())
         return SATURN_IO_ERR_INVALID_CONFIG;
+    if (addr) saturn_io_detect_adopt(addr);
     /* A modem left powered by the previous program may be holding a call: no NEOFF then. */
     if (!s_net.uart_found && !saturn_io_detect_once()) {
         saturn_io_status_t st = xb_detect_modem();
@@ -1488,7 +1533,7 @@ bool saturn_io_is_modem_present(void)
 
     if (saturn_io_xband()) {
         if (!saturn_netlink_smpc_enable_retail()) return false;
-        return detect_with_retry(SATURN_IO_DETECT_MS);
+        return detect_after_power_on();
     }
 
     if (!saturn_netlink_smpc_enable()) return false;

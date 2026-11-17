@@ -73,9 +73,8 @@ typedef enum {
     ASYNC_XB_SESSION       /* XBAND profile: AT engine, one step per tick */
 } async_state_t;
 
-/* XBAND profile: ticks to keep polling for the UART after NEON (~3 s). */
-#define ASYNC_XB_DETECT_TICKS 180
-#define ASYNC_XB_ABSENT_TICKS ((int)((SATURN_IO_ABSENT_MS * 60u + 999u) / 1000u))
+/* XBAND detection runs on a nominal 60 Hz tick clock. */
+#define ASYNC_XB_TICK_MS(t) ((uint32_t)(t) * 1000u / 60u)
 
 /* Single-slot async state -- the library only supports one connect
  * at a time; this matches the blocking API. */
@@ -85,7 +84,7 @@ static saturn_io_connect_tick_result_t s_fail_result =
 
 /* Per-phase settle counter (decremented per tick). */
 static int s_settle_ticks;
-static bool s_xb_heard;   /* a UART window answered during ASYNC_XB_DETECT */
+static saturn_io_detect_t s_xb_detect;
 
 /* Outer dial budget, in ticks. Seeded from dial_timeout_secs at start
  * (approx: one "tick" ~= one frame ~= 1/60 s, so secs * 60 is a
@@ -152,22 +151,23 @@ static saturn_io_connect_tick_result_t xb_tick(void)
             saturn_io_report("SMPC did not respond");
             return async_fail(SATURN_IO_STATE_ERROR, SATURN_IO_ERR_SMPC_TIMEOUT);
         }
+        s_settle_ticks = 0;
+        saturn_io_detect_begin_cfg(&s_xb_detect, 0);
         s_async_state = ASYNC_XB_DETECT;
         return SATURN_IO_TICK_IN_PROGRESS;
 
     case ASYNC_XB_DETECT: {
-        int scan = saturn_io_detect_scan();
-        if (scan > 0) {
+        saturn_io_detect_result_t r =
+            saturn_io_detect_step(&s_xb_detect, ASYNC_XB_TICK_MS(++s_settle_ticks));
+        if (r == SATURN_IO_DETECT_PRESENT) {
+            saturn_io_detect_adopt(&s_xb_detect.addr);
             saturn_io_report("Modem found");
             saturn_io_set_state(SATURN_IO_STATE_CONNECTING, SATURN_IO_OK);
             saturn_io_session_begin(s_net.config.advanced.fixed_baud_divisor);
             s_async_state = ASYNC_XB_SESSION;
             return SATURN_IO_TICK_IN_PROGRESS;
         }
-        if (scan == 0) s_xb_heard = true;
-        if (--s_settle_ticks > 0 &&
-            (s_xb_heard || ASYNC_XB_DETECT_TICKS - s_settle_ticks < ASYNC_XB_ABSENT_TICKS))
-            return SATURN_IO_TICK_IN_PROGRESS;
+        if (r == SATURN_IO_DETECT_PENDING) return SATURN_IO_TICK_IN_PROGRESS;
         saturn_io_report("No modem");
         return async_fail(SATURN_IO_STATE_ERROR, SATURN_IO_ERR_NO_MODEM);
     }
@@ -213,8 +213,6 @@ saturn_io_status_t saturn_io_connect_start(void)
     }
 
     if (saturn_io_xband()) {
-        s_settle_ticks = ASYNC_XB_DETECT_TICKS;
-        s_xb_heard = false;
         s_fail_result = SATURN_IO_TICK_ERR_INTERNAL;
         if (s_net.uart_found) {
             saturn_io_set_state(SATURN_IO_STATE_CONNECTING, SATURN_IO_OK);
