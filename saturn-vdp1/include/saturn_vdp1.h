@@ -4,8 +4,8 @@
  * What this exposes:
  *   - Init/shutdown of the VDP1 plane.
  *   - Per-frame command list: begin -> N submits -> end.
- *   - Single primitive: filled coloured rectangle. v1 snake needs nothing
- *     more; sprites, polygons, gouraud, distorted are future work.
+ *   - Filled coloured rectangles, and single-colour 4bpp glyph sprites
+ *     (the text path in saturn_vdp1/text.h).
  *
  * The platform shell (saturn/ or web/) installs a PAL whose flush callback
  * walks the command list and draws to the actual surface (VDP1 hardware
@@ -26,6 +26,8 @@ extern "C" {
 #endif
 
 #define SATURN_VDP1_MAX_QUADS    512u
+#define SATURN_VDP1_MAX_PRIMS   1024u   /* quads + glyph sprites per frame */
+#define SATURN_VDP1_MAX_COLORS    16u   /* distinct sprite colours per frame */
 
 /* Saturn-native colour: RGB555 with bit 15 set for opaque pixels.
  * Helpers below pack/unpack at the lib level so games never write the
@@ -45,6 +47,27 @@ typedef struct saturn_vdp1_quad {
     uint16_t             w, h;     /* width / height in pixels */
     saturn_vdp1_color_t  color;
 } saturn_vdp1_quad_t;
+
+/* Every submission, in draw order. A glyph is a 4bpp sprite already in the
+ * PAL's texture area at byte offset tex; non-zero pixels draw in
+ * colors[lut] of the frame. */
+enum { SATURN_VDP1_PRIM_QUAD = 0, SATURN_VDP1_PRIM_GLYPH = 1 };
+
+typedef struct saturn_vdp1_prim {
+    uint8_t              kind;
+    uint8_t              lut;
+    int16_t              x, y;
+    uint16_t             w, h;
+    saturn_vdp1_color_t  color;
+    uint32_t             tex;
+} saturn_vdp1_prim_t;
+
+typedef struct saturn_vdp1_frame {
+    const saturn_vdp1_prim_t*  prims;
+    uint16_t                   n_prims;
+    const saturn_vdp1_color_t* colors;
+    uint16_t                   n_colors;
+} saturn_vdp1_frame_t;
 
 /* Lifecycle. */
 saturn_result_t saturn_vdp1_init    (uint16_t screen_w, uint16_t screen_h);
@@ -68,11 +91,25 @@ saturn_result_t saturn_vdp1_submit_quad (int16_t x, int16_t y,
                                          saturn_vdp1_color_t color);
 saturn_result_t saturn_vdp1_end_frame   (void);
 
+/* 4bpp sprite of w (multiple of 8) x h pixels at texture offset tex. Needs a
+ * PAL with flush_frame; NO_SPACE when the prim or colour table is full. */
+saturn_result_t saturn_vdp1_submit_glyph(int16_t x, int16_t y,
+                                         uint16_t w, uint16_t h,
+                                         uint32_t tex,
+                                         saturn_vdp1_color_t color);
+
+/* Copies 4bpp texel data into the PAL's texture area. Not during a frame's
+ * draw: call at load time, outside begin/end. */
+saturn_result_t saturn_vdp1_upload(uint32_t tex, const uint8_t* data, uint32_t size);
+
 /* Read-side accessors so platform shells can walk the list inside their
  * flush callback (the PAL passes a pointer + count for you, but unit
  * tests can also peek at the buffer without going through PAL). */
 uint16_t                   saturn_vdp1_quad_count(void);
 const saturn_vdp1_quad_t*  saturn_vdp1_quads     (void);
+
+uint16_t                   saturn_vdp1_prim_count(void);
+const saturn_vdp1_prim_t*  saturn_vdp1_prims     (void);
 
 uint16_t saturn_vdp1_screen_width (void);
 uint16_t saturn_vdp1_screen_height(void);

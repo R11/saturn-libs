@@ -23,7 +23,7 @@ static saturn_result_t stub_flush(void* c, const saturn_vdp1_quad_t* q, uint16_t
     memcpy(g_last_quads, q, n * sizeof(*q));
     return SATURN_OK;
 }
-static const saturn_vdp1_pal_t k_pal = { stub_init, stub_shutdown, stub_flush, NULL };
+static const saturn_vdp1_pal_t k_pal = { stub_init, stub_shutdown, stub_flush, NULL, NULL, NULL };
 
 static void setup(void) {
     g_flush_calls = 0;

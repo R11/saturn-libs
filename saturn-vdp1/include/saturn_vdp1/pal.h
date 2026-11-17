@@ -24,6 +24,11 @@ typedef struct saturn_vdp1_pal {
                                 const saturn_vdp1_quad_t* quads,
                                 uint16_t n);
     void* ctx;
+    /* Optional. When set, end_frame calls this with every prim in draw order
+     * instead of flush; glyph sprites need it. */
+    saturn_result_t (*flush_frame)(void* ctx, const saturn_vdp1_frame_t* f);
+    saturn_result_t (*upload)     (void* ctx, uint32_t tex,
+                                   const uint8_t* data, uint32_t size);
 } saturn_vdp1_pal_t;
 
 void saturn_vdp1_install_pal(const saturn_vdp1_pal_t* pal);

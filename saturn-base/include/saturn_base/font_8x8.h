@@ -12,6 +12,7 @@
 #define SATURN_BASE_FONT_8X8_H
 
 #include <stdint.h>
+#include <saturn_base/font.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,6 +28,9 @@ extern "C" {
 /* 1bpp font data. Index = (ch - SATURN_FONT_FIRST_CHAR) * 8 + row.
  * Each byte: pixel mask with MSB = leftmost. */
 extern const uint8_t saturn_font_8x8[SATURN_FONT_BYTES_1BPP];
+
+/* The same glyphs as a descriptor for the VDP1 text path. */
+extern const saturn_font_desc_t saturn_font_lobby_8x8;
 
 /* Helper: pointer to first row of a glyph, or NULL when ch is out of
  * range. Out-of-range chars should be drawn as space by the caller. */

@@ -112,6 +112,12 @@ const uint8_t saturn_font_8x8[SATURN_FONT_BYTES_1BPP] = {
 };
 /* clang-format on */
 
+const saturn_font_desc_t saturn_font_lobby_8x8 = {
+    "lobby_8x8", saturn_font_8x8,
+    SATURN_FONT_CHAR_W, SATURN_FONT_CHAR_H, SATURN_FONT_CHAR_W,
+    SATURN_FONT_FIRST_CHAR, SATURN_FONT_CHAR_COUNT, 1
+};
+
 const uint8_t* saturn_font_glyph(int ch)
 {
     if (ch < SATURN_FONT_FIRST_CHAR || ch > SATURN_FONT_LAST_CHAR) return NULL;

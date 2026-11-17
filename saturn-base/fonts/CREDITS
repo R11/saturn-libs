@@ -1,0 +1,49 @@
+Font Credits
+============
+
+This project includes bitmap font data derived from the following
+open-source fonts. All fonts are used in compliance with their
+respective licenses.
+
+Built-in 8x8
+  Author:  cui project
+  License: Same as project (MIT)
+  Size:    8x8
+
+Spleen
+  Author:  Frederic Cambus
+  License: BSD-2-Clause
+  Source:  https://github.com/fcambus/spleen
+  Sizes:   5x8 (padded to 8x8 cell), 8x16
+  Converted from BDF source files.
+
+Alagard
+  Author:  Hewett Tsoi / PIX3M
+  License: CC-BY 3.0
+  Source:  https://opengameart.org/content/pixel-fonts-by-pix3m
+  Size:    ~14px (rendered to 16x16 cell)
+  Converted from TTF using Pillow.
+
+Three Little Bitmap Fonts (by buch)
+  Author:  "buch"
+  License: CC0 (Public Domain)
+  Source:  https://opengameart.org/content/three-little-bitmap-fonts
+  Sizes:   4x6 (padded to 8x8 cell), 8x12, 16x24
+  Extracted from PNG spritesheet. Uppercase A-Z, digits, and some
+  symbols. Medium size also has lowercase a-z.
+
+ZiNGOT / Zingot Games Bitmap Font Pack
+  Author:  ZiNGOT / Zingot Games
+  License: CC-BY 4.0
+  Source:  https://opengameart.org/content/bitmap-font-pack
+  Fonts used:
+    - Geebeeyay 8x8
+    - Kromasky 16x16
+    - Bubblemad 8x8
+  Extracted from PNG spritesheets. These fonts have partial ASCII
+  coverage (77, 59, and 83 characters respectively); missing
+  characters render as blank.
+
+Attributions required by CC-BY 4.0:
+  Geebeeyay, Kromasky, and Bubblemad fonts by ZiNGOT / Zingot Games,
+  licensed under CC-BY 4.0. Source: https://opengameart.org/content/bitmap-font-pack
