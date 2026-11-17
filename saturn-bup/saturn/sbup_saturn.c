@@ -185,28 +185,44 @@ static sbup_error_t saturn_read(void* ctx, uint32_t device,
 
 static sbup_error_t saturn_write(void* ctx, uint32_t device,
                                  const char* padded_name,
-                                 const void* data, size_t len) {
+                                 const void* data, size_t len,
+                                 const sbup_meta_t* meta) {
     (void)ctx;
     if (device != 0) return SBUP_NOT_CONNECTED;
 
     bup_dir_t dir;
     memset(&dir, 0, sizeof(dir));
     memcpy(dir.filename, padded_name, 12);
-    memcpy(dir.comment, "saturn-bup", 11);
-    dir.language = 0;
+
+    /* Comment: meta override or fallback to the historical default.
+     * dir.comment is 11 bytes (10 chars + NUL); copy up to 10 then NUL.
+     * Strings longer than 10 chars are truncated to fit BIOS layout. */
+    const char* comment = "saturn-bup";
+    if (meta && meta->comment) comment = meta->comment;
+    for (size_t i = 0; i < 10; i++) {
+        dir.comment[i] = comment[i] ? comment[i] : '\0';
+        if (!comment[i]) break;
+    }
+    dir.comment[10] = '\0';
+
+    dir.language = meta ? meta->language : 0;
     dir.datasize = (Uint32)len;
 
-    /* RTC timestamp from SMPC. The slGetStatus() / Smpc_Status pattern
-     * is identical to coup's, which has shipped on real hardware. */
-    slGetStatus();
-    bup_date_t bdate;
-    bdate.year   = (Uint8)(slDec2Hex(Smpc_Status->rtc.year) - 1980);
-    bdate.month  = (Uint8)(slDec2Hex(Smpc_Status->rtc.month & 0x0F));
-    bdate.day    = (Uint8)(slDec2Hex(Smpc_Status->rtc.date));
-    bdate.time   = (Uint8)(slDec2Hex(Smpc_Status->rtc.hour));
-    bdate.min    = (Uint8)(slDec2Hex(Smpc_Status->rtc.minute));
-    bdate.week   = (Uint8)((Smpc_Status->rtc.month >> 4) & 0x0F);
-    dir.date = BUP_SetDate(&bdate);
+    if (meta && meta->date != 0) {
+        dir.date = meta->date;
+    } else {
+        /* RTC timestamp from SMPC. The slGetStatus() / Smpc_Status pattern
+         * is identical to coup's, which has shipped on real hardware. */
+        slGetStatus();
+        bup_date_t bdate;
+        bdate.year   = (Uint8)(slDec2Hex(Smpc_Status->rtc.year) - 1980);
+        bdate.month  = (Uint8)(slDec2Hex(Smpc_Status->rtc.month & 0x0F));
+        bdate.day    = (Uint8)(slDec2Hex(Smpc_Status->rtc.date));
+        bdate.time   = (Uint8)(slDec2Hex(Smpc_Status->rtc.hour));
+        bdate.min    = (Uint8)(slDec2Hex(Smpc_Status->rtc.minute));
+        bdate.week   = (Uint8)((Smpc_Status->rtc.month >> 4) & 0x0F);
+        dir.date = BUP_SetDate(&bdate);
+    }
 
     /* Overwrite mode: drop any existing record first. Mode byte 0 is
      * "fail if exists" on some BIOS revisions, so deleting up front is
@@ -257,6 +273,70 @@ static sbup_error_t saturn_stat(void* ctx, uint32_t device,
 }
 
 /* ---------------------------------------------------------------------------
+ * List
+ *
+ * BUP_Dir(device, "***", cap, dir_array) populates up to cap entries.
+ * Wildcards: "***" means "every record". The BIOS pads filenames and
+ * comments with spaces; we trim trailing spaces here so callers see
+ * clean strings.
+ * ------------------------------------------------------------------------- */
+
+#define SBUP_SATURN_LIST_BATCH 16
+
+static void trim_to(char* dst, const char* src, size_t src_max, size_t dst_cap) {
+    /* Copy up to src_max bytes (or until NUL), trim trailing spaces,
+     * NUL-terminate within dst_cap. */
+    size_t n = 0;
+    while (n < src_max && src[n] != '\0') {
+        if (n + 1 >= dst_cap) break;
+        dst[n] = src[n];
+        n++;
+    }
+    while (n > 0 && dst[n - 1] == ' ') n--;
+    dst[n] = '\0';
+}
+
+static sbup_error_t saturn_list(void* ctx, uint32_t device,
+                                sbup_entry_t* entries, size_t cap,
+                                size_t* out_count) {
+    (void)ctx;
+    if (device != 0) return SBUP_NOT_CONNECTED;
+    if (!entries || cap == 0 || !out_count) return SBUP_INVALID;
+
+    /* BUP_Dir wants a contiguous bup_dir_t array. Filling in batches
+     * keeps stack pressure bounded; SBUP_SATURN_LIST_BATCH = 16 is
+     * 16 * 32 B = 512 B per batch which fits comfortably. */
+    bup_dir_t batch[SBUP_SATURN_LIST_BATCH];
+    static const char wildcard[12] = "***";
+
+    /* Quick path: ask the BIOS for the full count by passing the
+     * largest cap we want, in one shot if it fits. The BIOS returns
+     * the number of entries actually filled. */
+    size_t want = cap;
+    if (want > SBUP_SATURN_LIST_BATCH) want = SBUP_SATURN_LIST_BATCH;
+    Sint32 rc = BUP_Dir(device, wildcard, (Uint16)want, batch);
+    if (rc < 0) return map_bios((Sint32)(-rc)); /* defensive: BIOS uses non-negative codes */
+    if (rc == 0) { *out_count = 0; return SBUP_OK; }
+
+    size_t n = (size_t)rc;
+    if (n > want) n = want;       /* defensive clamp */
+
+    for (size_t i = 0; i < n; i++) {
+        sbup_entry_t* o = &entries[i];
+        memset(o, 0, sizeof(*o));
+        trim_to(o->name,    batch[i].filename, 11, sizeof(o->name));
+        trim_to(o->comment, batch[i].comment,  10, sizeof(o->comment));
+        o->language  = batch[i].language;
+        o->date      = batch[i].date;
+        o->datasize  = batch[i].datasize;
+        o->blocksize = batch[i].blocksize;
+    }
+
+    *out_count = n;
+    return SBUP_OK;
+}
+
+/* ---------------------------------------------------------------------------
  * Public registration
  * ------------------------------------------------------------------------- */
 
@@ -267,6 +347,7 @@ static const sbup_pal_t s_saturn_pal = {
     .write    = saturn_write,
     .erase    = saturn_erase,
     .stat     = saturn_stat,
+    .list     = saturn_list,
     .ctx      = NULL,
 };
 

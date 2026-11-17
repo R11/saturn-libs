@@ -44,6 +44,11 @@ extern "C" {
 /* Maximum filename length on BUP (excluding the null terminator). */
 #define SBUP_FILENAME_MAX 11u
 
+/* Maximum comment length on BUP (excluding the null terminator). The
+ * BUP BIOS bup_dir_t.comment field is 11 bytes (10 chars + NUL); the
+ * public sbup_entry_t.comment buffer is sized at SBUP_COMMENT_MAX + 1. */
+#define SBUP_COMMENT_MAX 10u
+
 /* Error codes mirror the BUP BIOS return values for the Saturn shell;
  * the host shell maps its errno failures into the same enum so callers
  * see one error space regardless of backend. */
@@ -101,9 +106,58 @@ bool sbup_read (sbup_handle_t* h, const char* name,
                 void* out, size_t cap, size_t* out_len);
 
 /* Write the named record. Mode is always overwrite: any existing record
- * with the same name is erased first. */
+ * with the same name is erased first.
+ *
+ * Wrapper around sbup_write_ex with NULL metadata: comment defaults to
+ * "saturn-bup", language to 0 (Japanese), date to "now" on the Saturn
+ * shell (zero on the host shell, since the host has no RTC contract). */
 bool sbup_write(sbup_handle_t* h, const char* name,
                 const void* data, size_t len);
+
+/* Optional metadata for sbup_write_ex. NULL fields fall back to the
+ * historical defaults applied by sbup_write:
+ *   - comment NULL  -> "saturn-bup"
+ *   - language any  -> used verbatim
+ *   - date 0        -> Saturn: BUP_SetDate(now); host: stored as 0
+ */
+typedef struct sbup_meta {
+    const char* comment;
+    uint8_t     language;
+    uint32_t    date;
+} sbup_meta_t;
+
+/* Write the named record with explicit metadata. Pass meta == NULL to
+ * get sbup_write semantics (byte-compatible with the historical
+ * fixed-comment / language=0 / date=now defaults). */
+bool sbup_write_ex(sbup_handle_t* h, const char* name,
+                   const void* data, size_t len,
+                   const sbup_meta_t* meta);
+
+/* Directory entry returned by sbup_list. Buffers are pre-trimmed of
+ * trailing spaces and NUL-terminated, so callers can pass them straight
+ * to printf("%s", ...) without further fixup. */
+typedef struct sbup_entry {
+    char     name[SBUP_FILENAME_MAX + 1]; /* trimmed, NUL-terminated */
+    char     comment[SBUP_COMMENT_MAX + 2]; /* trimmed, NUL-terminated; +1 slack */
+    uint8_t  language;
+    uint32_t date;       /* BUP-encoded date (BUP_GetDate decodes it) */
+    uint32_t datasize;   /* bytes */
+    uint16_t blocksize;  /* on Saturn; mirrored as datasize/64 on host */
+} sbup_entry_t;
+
+/* Enumerate every record on the active device into entries[].
+ *
+ * cap is the entries[] capacity. *out_count (if non-NULL) is the number
+ * of entries actually filled — never greater than cap. If the device has
+ * more records than cap, the surplus is silently dropped (matches BUP_Dir
+ * semantics) and *out_count == cap.
+ *
+ * Saturn shell: backed by BUP_Dir(device, "***", cap, dir_array).
+ * Host shell:   walks the basedir, fills name + datasize, plus
+ *               comment/language/date if a sidecar .meta file exists.
+ */
+bool sbup_list(sbup_handle_t* h,
+               sbup_entry_t* entries, size_t cap, size_t* out_count);
 
 /* Delete the named record. Succeeds (returns true) even if no such
  * record exists — callers commonly use this to ensure a clean slate. */

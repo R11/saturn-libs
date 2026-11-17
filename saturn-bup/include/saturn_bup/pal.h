@@ -40,10 +40,23 @@ typedef struct sbup_pal {
                          const char* padded_name,
                          void* out, size_t cap, size_t* out_len);
 
-    /* Write the record (overwriting any existing same-name record). */
+    /* Write the record (overwriting any existing same-name record).
+     * meta may be NULL — in that case the backend applies its
+     * historical defaults (Saturn: comment "saturn-bup", language 0,
+     * date = now; host: zeroed metadata sidecar). When non-NULL, fields
+     * inside meta override those defaults; meta->comment == NULL still
+     * yields "saturn-bup", date == 0 still means "use now". */
     sbup_error_t (*write)(void* ctx, uint32_t device,
                           const char* padded_name,
-                          const void* data, size_t len);
+                          const void* data, size_t len,
+                          const sbup_meta_t* meta);
+
+    /* Enumerate up to cap entries into entries[]. *out_count receives
+     * the actual count. May be NULL on PALs that do not support listing
+     * (the dispatcher reports SBUP_NOT_READY in that case). */
+    sbup_error_t (*list)(void* ctx, uint32_t device,
+                         sbup_entry_t* entries, size_t cap,
+                         size_t* out_count);
 
     /* Erase the record. Returns SBUP_OK even if no such record existed. */
     sbup_error_t (*erase)(void* ctx, uint32_t device,

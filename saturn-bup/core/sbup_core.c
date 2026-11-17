@@ -130,6 +130,12 @@ bool sbup_read(sbup_handle_t* h, const char* name,
 
 bool sbup_write(sbup_handle_t* h, const char* name,
                 const void* data, size_t len) {
+    return sbup_write_ex(h, name, data, len, NULL);
+}
+
+bool sbup_write_ex(sbup_handle_t* h, const char* name,
+                   const void* data, size_t len,
+                   const sbup_meta_t* meta) {
     if (!h) return false;
     if (!h->initialised) return fail(h, SBUP_NOT_READY);
     if (!name || !data || len == 0) return fail(h, SBUP_INVALID);
@@ -139,8 +145,23 @@ bool sbup_write(sbup_handle_t* h, const char* name,
     sbup_pad_filename(padded, name);
 
     sbup_error_t rc = g_pal->write(g_pal->ctx, h->device,
-                                   padded, data, len);
+                                   padded, data, len, meta);
     if (rc != SBUP_OK) return fail(h, rc);
+    return ok(h);
+}
+
+bool sbup_list(sbup_handle_t* h,
+               sbup_entry_t* entries, size_t cap, size_t* out_count) {
+    if (!h) return false;
+    if (!h->initialised) return fail(h, SBUP_NOT_READY);
+    if (!entries || cap == 0) return fail(h, SBUP_INVALID);
+    if (!g_pal || !g_pal->list) return fail(h, SBUP_NOT_READY);
+
+    size_t local = 0;
+    sbup_error_t rc = g_pal->list(g_pal->ctx, h->device,
+                                  entries, cap, &local);
+    if (rc != SBUP_OK) return fail(h, rc);
+    if (out_count) *out_count = local;
     return ok(h);
 }
 
