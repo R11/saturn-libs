@@ -44,9 +44,7 @@
 /* On-disk file extension. Helps the user spot stray files in the dir. */
 #define SBUP_HOST_SUFFIX ".bup"
 
-/* Metadata sidecar suffix. Optional; written by sbup_write_ex when
- * metadata is supplied, read back by sbup_list to round-trip the
- * comment / language / date through the host backend. */
+/* Host-only key=value sidecar carrying comment / language / date. */
 #define SBUP_HOST_META_SUFFIX ".meta"
 
 /* ---------------------------------------------------------------------------
@@ -132,20 +130,13 @@ static void compose_path_suffix(char* dst, size_t cap,
     snprintf(dst, cap, "%s/%s%s", host_basedir(), trimmed, suffix);
 }
 
-/* Back-compat wrapper for the .bup data path. */
 static void compose_path(char* dst, size_t cap, const char* padded_name) {
     compose_path_suffix(dst, cap, padded_name, SBUP_HOST_SUFFIX);
 }
 
 /* ---------------------------------------------------------------------------
- * Sidecar metadata: tiny key=value text file. Lines:
- *   comment=<utf-8 string, no newlines>
- *   language=<u8 decimal>
- *   date=<u32 decimal>
- *
- * Missing file or unparsable fields leave the corresponding entry slot
- * zero — sbup_list still reports the data file. The format is host-only;
- * the Saturn shell never reads or writes sidecars. */
+ * Sidecar metadata: comment=, language=, date= lines. Best-effort.
+ * ------------------------------------------------------------------------- */
 static void meta_path_for(char* dst, size_t cap, const char* padded_name) {
     compose_path_suffix(dst, cap, padded_name, SBUP_HOST_META_SUFFIX);
 }
@@ -157,8 +148,6 @@ static void write_meta_sidecar(const char* padded_name,
     meta_path_for(path, sizeof(path), padded_name);
     FILE* f = fopen(path, "wb");
     if (!f) return;       /* sidecar is best-effort */
-    /* Sanitise comment: replace newlines/CRs with spaces so a single
-     * line can hold the whole value. Truncate at SBUP_COMMENT_MAX. */
     char clean[SBUP_COMMENT_MAX + 1];
     size_t n = 0;
     if (comment_or_default) {
@@ -180,9 +169,6 @@ static void erase_meta_sidecar(const char* padded_name) {
     unlink(path);
 }
 
-/* Read the sidecar (if any) into the entry's comment/language/date
- * fields. Leaves them at their pre-call values when the sidecar is
- * missing or a key is absent. */
 static void read_meta_sidecar(const char* padded_name, sbup_entry_t* e) {
     char path[1024];
     meta_path_for(path, sizeof(path), padded_name);
@@ -308,15 +294,7 @@ static sbup_error_t host_write(void* ctx, uint32_t device,
     int closed = fclose(f);
     if (n != len || closed != 0) return SBUP_BROKEN;
 
-    /* Refresh the metadata sidecar.
-     *
-     * - meta == NULL: maintain sbup_write byte-compat. The Saturn shell
-     *   would write comment="saturn-bup", language=0, date=now; the
-     *   host has no RTC contract, so we erase any stale sidecar so a
-     *   subsequent sbup_list reports zero/empty for those fields. This
-     *   matches the pre-existing host behaviour (no metadata at all).
-     * - meta != NULL: write the sidecar so sbup_list can round-trip
-     *   the values back. NULL comment falls back to "saturn-bup". */
+    /* NULL meta drops any stale sidecar so list reports empty metadata. */
     if (meta) {
         const char* comment = meta->comment ? meta->comment : "saturn-bup";
         write_meta_sidecar(padded_name, comment, meta->language, meta->date);
@@ -378,13 +356,6 @@ static sbup_error_t host_stat(void* ctx, uint32_t device,
 
 /* ---------------------------------------------------------------------------
  * List
- *
- * Walks the basedir for `*.bup` files. For each: trim+NUL-terminate the
- * record name (filename minus suffix), record datasize. Layer in the
- * sidecar (if any) for comment/language/date. blocksize is synthetic:
- * ceil(datasize / SBUP_HOST_BLOCK_SIZE), matching the BUP convention.
- *
- * Surplus entries beyond cap are silently dropped (BUP_Dir parity).
  * ------------------------------------------------------------------------- */
 
 static sbup_error_t host_list(void* ctx, uint32_t device,
@@ -398,17 +369,16 @@ static sbup_error_t host_list(void* ctx, uint32_t device,
     if (!d) return SBUP_NOT_CONNECTED;
 
     size_t n = 0;
+    size_t total = 0;
     const size_t suffix_len = strlen(SBUP_HOST_SUFFIX);
     struct dirent* e;
-    while ((e = readdir(d)) != NULL && n < cap) {
+    while ((e = readdir(d)) != NULL) {
         if (e->d_name[0] == '.') continue;
         size_t nl = strlen(e->d_name);
         if (nl <= suffix_len) continue;
         if (strcmp(e->d_name + nl - suffix_len, SBUP_HOST_SUFFIX) != 0) continue;
+        if (total++ >= cap) continue;
 
-        /* The record name is the filename minus the suffix. Truncate at
-         * SBUP_FILENAME_MAX defensively (the host shell never writes
-         * longer names, but a stray file shouldn't crash listing). */
         size_t base_len = nl - suffix_len;
         if (base_len > SBUP_FILENAME_MAX) base_len = SBUP_FILENAME_MAX;
 
@@ -435,6 +405,7 @@ static sbup_error_t host_list(void* ctx, uint32_t device,
     }
     closedir(d);
 
+    if (total > cap) { *out_count = total; return SBUP_TOO_MANY; }
     *out_count = n;
     return SBUP_OK;
 }

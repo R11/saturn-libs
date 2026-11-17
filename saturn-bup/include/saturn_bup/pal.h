@@ -41,19 +41,14 @@ typedef struct sbup_pal {
                          void* out, size_t cap, size_t* out_len);
 
     /* Write the record (overwriting any existing same-name record).
-     * meta may be NULL — in that case the backend applies its
-     * historical defaults (Saturn: comment "saturn-bup", language 0,
-     * date = now; host: zeroed metadata sidecar). When non-NULL, fields
-     * inside meta override those defaults; meta->comment == NULL still
-     * yields "saturn-bup", date == 0 still means "use now". */
+     * meta may be NULL; see sbup_meta_t for the defaults. */
     sbup_error_t (*write)(void* ctx, uint32_t device,
                           const char* padded_name,
                           const void* data, size_t len,
                           const sbup_meta_t* meta);
 
-    /* Enumerate up to cap entries into entries[]. *out_count receives
-     * the actual count. May be NULL on PALs that do not support listing
-     * (the dispatcher reports SBUP_NOT_READY in that case). */
+    /* Enumerate into entries[cap]. On SBUP_TOO_MANY, *out_count is the
+     * total record count. NULL means listing is unsupported. */
     sbup_error_t (*list)(void* ctx, uint32_t device,
                          sbup_entry_t* entries, size_t cap,
                          size_t* out_count);

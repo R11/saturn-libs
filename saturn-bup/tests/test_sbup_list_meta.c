@@ -110,6 +110,42 @@ SATURN_TEST(list_returns_all_written_records_with_correct_size) {
     SATURN_ASSERT_EQ((long)ec->datasize, (long)sizeof(c));
 }
 
+SATURN_TEST(list_more_records_than_cap_fails_too_many_with_total) {
+    sbup_handle_t h;
+    SATURN_ASSERT(sbup_init(&h));
+    const char d[] = "x";
+    SATURN_ASSERT(sbup_write(&h, "R1", d, sizeof(d)));
+    SATURN_ASSERT(sbup_write(&h, "R2", d, sizeof(d)));
+    SATURN_ASSERT(sbup_write(&h, "R3", d, sizeof(d)));
+
+    sbup_entry_t entries[2];
+    size_t n = 0;
+    SATURN_ASSERT(!sbup_list(&h, entries, 2, &n));
+    SATURN_ASSERT_EQ((long)h.last_error, (long)SBUP_TOO_MANY);
+    SATURN_ASSERT_EQ((long)n, 3L);
+
+    sbup_entry_t all[3];
+    SATURN_ASSERT(sbup_list(&h, all, 3, &n));
+    SATURN_ASSERT_EQ((long)n, 3L);
+}
+
+SATURN_TEST(list_round_trips_max_length_name_and_comment) {
+    sbup_handle_t h;
+    SATURN_ASSERT(sbup_init(&h));
+    const char d[] = "x";
+    sbup_meta_t m = { "0123456789XYZ", 1, 0x1234u };
+    SATURN_ASSERT(sbup_write_ex(&h, "ABCDEFGHIJK", d, sizeof(d), &m));
+
+    sbup_entry_t e[2];
+    size_t n = 0;
+    SATURN_ASSERT(sbup_list(&h, e, 2, &n));
+    SATURN_ASSERT_EQ((long)n, 1L);
+    SATURN_ASSERT(strcmp(e[0].name, "ABCDEFGHIJK") == 0);
+    SATURN_ASSERT(strcmp(e[0].comment, "0123456789") == 0);
+    SATURN_ASSERT_EQ((long)e[0].language, 1L);
+    SATURN_ASSERT_EQ((long)e[0].date, 0x1234L);
+}
+
 SATURN_TEST(list_empty_device_returns_zero_entries) {
     sbup_handle_t h;
     SATURN_ASSERT(sbup_init(&h));

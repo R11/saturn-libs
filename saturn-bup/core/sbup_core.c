@@ -66,6 +66,7 @@ const char* sbup_error_string(sbup_error_t err) {
         case SBUP_BROKEN:          return "Data broken / buffer too small";
         case SBUP_NOT_READY:       return "Lib not ready (no PAL or not initialised)";
         case SBUP_INVALID:         return "Invalid argument";
+        case SBUP_TOO_MANY:        return "More records than the list holds";
         default:                   return "Unknown error";
     }
 }
@@ -160,8 +161,8 @@ bool sbup_list(sbup_handle_t* h,
     size_t local = 0;
     sbup_error_t rc = g_pal->list(g_pal->ctx, h->device,
                                   entries, cap, &local);
+    if (out_count) *out_count = (rc == SBUP_OK || rc == SBUP_TOO_MANY) ? local : 0;
     if (rc != SBUP_OK) return fail(h, rc);
-    if (out_count) *out_count = local;
     return ok(h);
 }
 

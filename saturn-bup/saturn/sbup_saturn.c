@@ -194,9 +194,6 @@ static sbup_error_t saturn_write(void* ctx, uint32_t device,
     memset(&dir, 0, sizeof(dir));
     memcpy(dir.filename, padded_name, 12);
 
-    /* Comment: meta override or fallback to the historical default.
-     * dir.comment is 11 bytes (10 chars + NUL); copy up to 10 then NUL.
-     * Strings longer than 10 chars are truncated to fit BIOS layout. */
     const char* comment = "saturn-bup";
     if (meta && meta->comment) comment = meta->comment;
     for (size_t i = 0; i < 10; i++) {
@@ -274,24 +271,14 @@ static sbup_error_t saturn_stat(void* ctx, uint32_t device,
 
 /* ---------------------------------------------------------------------------
  * List
- *
- * BUP_Dir(device, "***", cap, dir_array) populates up to cap entries.
- * Wildcards: "***" means "every record". The BIOS pads filenames and
- * comments with spaces; we trim trailing spaces here so callers see
- * clean strings.
  * ------------------------------------------------------------------------- */
 
-#define SBUP_SATURN_LIST_BATCH 16
+typedef char sbup_entry_holds_bupdir[
+    (sizeof(sbup_entry_t) >= sizeof(bup_dir_t)) ? 1 : -1];
 
-static void trim_to(char* dst, const char* src, size_t src_max, size_t dst_cap) {
-    /* Copy up to src_max bytes (or until NUL), trim trailing spaces,
-     * NUL-terminate within dst_cap. */
+static void trim_to(char* dst, const char* src, size_t src_max) {
     size_t n = 0;
-    while (n < src_max && src[n] != '\0') {
-        if (n + 1 >= dst_cap) break;
-        dst[n] = src[n];
-        n++;
-    }
+    while (n < src_max && src[n] != '\0') { dst[n] = src[n]; n++; }
     while (n > 0 && dst[n - 1] == ' ') n--;
     dst[n] = '\0';
 }
@@ -302,34 +289,30 @@ static sbup_error_t saturn_list(void* ctx, uint32_t device,
     (void)ctx;
     if (device != 0) return SBUP_NOT_CONNECTED;
     if (!entries || cap == 0 || !out_count) return SBUP_INVALID;
+    if (cap > 0xFFFFu) cap = 0xFFFFu;
 
-    /* BUP_Dir wants a contiguous bup_dir_t array. Filling in batches
-     * keeps stack pressure bounded; SBUP_SATURN_LIST_BATCH = 16 is
-     * 16 * 32 B = 512 B per batch which fits comfortably. */
-    bup_dir_t batch[SBUP_SATURN_LIST_BATCH];
-    static const char wildcard[12] = "***";
-
-    /* Quick path: ask the BIOS for the full count by passing the
-     * largest cap we want, in one shot if it fits. The BIOS returns
-     * the number of entries actually filled. */
-    size_t want = cap;
-    if (want > SBUP_SATURN_LIST_BATCH) want = SBUP_SATURN_LIST_BATCH;
-    Sint32 rc = BUP_Dir(device, wildcard, (Uint16)want, batch);
-    if (rc < 0) return map_bios((Sint32)(-rc)); /* defensive: BIOS uses non-negative codes */
-    if (rc == 0) { *out_count = 0; return SBUP_OK; }
+    /* BUP_Dir fills a BupDir[] in place inside entries[]; an empty name
+     * matches every record (prefix search). Negative = -(total hits). */
+    static const char all[12];
+    unsigned char* raw = (unsigned char*)entries;
+    Sint32 rc = BUP_Dir(device, all, (Uint16)cap, (bup_dir_t*)raw);
+    if (rc < 0) { *out_count = (size_t)(-rc); return SBUP_TOO_MANY; }
 
     size_t n = (size_t)rc;
-    if (n > want) n = want;       /* defensive clamp */
-
-    for (size_t i = 0; i < n; i++) {
-        sbup_entry_t* o = &entries[i];
-        memset(o, 0, sizeof(*o));
-        trim_to(o->name,    batch[i].filename, 11, sizeof(o->name));
-        trim_to(o->comment, batch[i].comment,  10, sizeof(o->comment));
-        o->language  = batch[i].language;
-        o->date      = batch[i].date;
-        o->datasize  = batch[i].datasize;
-        o->blocksize = batch[i].blocksize;
+    if (n > cap) n = cap;
+    /* Back to front: entry i only overlaps BupDir slots >= i. */
+    for (size_t i = n; i-- > 0;) {
+        bup_dir_t d;
+        sbup_entry_t o;
+        memcpy(&d, raw + i * sizeof(bup_dir_t), sizeof(d));
+        memset(&o, 0, sizeof(o));
+        trim_to(o.name,    d.filename, SBUP_FILENAME_MAX);
+        trim_to(o.comment, d.comment,  SBUP_COMMENT_MAX);
+        o.language  = d.language;
+        o.date      = d.date;
+        o.datasize  = d.datasize;
+        o.blocksize = d.blocksize;
+        memcpy(&entries[i], &o, sizeof(o));
     }
 
     *out_count = n;
