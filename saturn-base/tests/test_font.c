@@ -113,6 +113,29 @@ SATURN_TEST(font_default_has_real_lowercase) {
     }
 }
 
+SATURN_TEST(font_lobby_8x8_has_real_lowercase) {
+    char c;
+    for (c = 'a'; c <= 'z'; ++c) {
+        const uint8_t* lo = saturn_font_glyph(c);
+        SATURN_ASSERT(memcmp(lo, saturn_font_glyph(c - 32), 8) != 0);
+        SATURN_ASSERT(!saturn_font_glyph_blank(&saturn_font_lobby_8x8,
+                                               saturn_font_index(&saturn_font_lobby_8x8, c)));
+    }
+}
+
+SATURN_TEST(font_lobby_8x8_non_lowercase_unchanged) {
+    /* FNV-1a over every glyph byte except a-z, taken before lowercase landed. */
+    uint32_t h = 2166136261u;
+    int ch, i;
+    for (ch = 0x20; ch <= 0x7E; ++ch) {
+        const uint8_t* g;
+        if (ch >= 'a' && ch <= 'z') continue;
+        g = saturn_font_glyph(ch);
+        for (i = 0; i < 8; ++i) h = (h ^ g[i]) * 16777619u;
+    }
+    SATURN_ASSERT_EQ(h, 0xE2B867B4u);
+}
+
 SATURN_TEST(font_lobby_8x8_wraps_font_8x8) {
     SATURN_ASSERT(saturn_font_lobby_8x8.data_1bpp == saturn_font_8x8);
     SATURN_ASSERT_EQ(saturn_font_validate(&saturn_font_lobby_8x8), 0);
